@@ -270,8 +270,62 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, frac: f32,
     }
 }
 
+/// One choice of a [`segmented`] control: a label, an icon or both.
+pub struct Seg<'a> {
+    pub label: &'a str,
+    pub icon: Option<Icon>,
+    pub tip: &'a str,
+}
+
+/// A row of joined buttons, one of them on. `at` is its top left corner, or
+/// its top right one with `from_right`. Returns where each choice is, and the
+/// one just clicked.
+#[allow(clippy::too_many_arguments)]
+pub fn segmented(ui: &mut Ui, at: Pos2, from_right: bool, id: Id, cells: &[Seg], on: usize, theme: &Theme) -> (Vec<Rect>, Option<usize>) {
+    let h = 24.0;
+    let painter = ui.painter().clone();
+    let galleys: Vec<_> = cells.iter().map(|c| painter.layout_no_wrap(c.label.to_string(), bold(11.5), theme.text)).collect();
+    let width = |k: usize| galleys[k].size().x + 18.0 + if cells[k].icon.is_some() { 14.0 } else { 0.0 };
+    let total: f32 = (0..cells.len()).map(width).sum();
+    let mut x = if from_right { at.x - total } else { at.x };
+    let all = Rect::from_min_size(Pos2::new(x, at.y), Vec2::new(total, h));
+    painter.rect_filled(all, cr(7.0), with_alpha(theme.bg_bottom, 0.45));
+    let mut rects = Vec::with_capacity(cells.len());
+    let mut clicked = None;
+    for (k, c) in cells.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, at.y), Vec2::new(width(k), h));
+        let id = id.with(k);
+        let mut resp = ui.interact(r, id, Sense::click());
+        if !c.tip.is_empty() {
+            resp = resp.on_hover_text(c.tip);
+        }
+        let t = ui.ctx().animate_bool_with_time(id.with("on"), k == on, 0.12);
+        let hov = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.1);
+        painter.rect_filled(r.shrink(2.0), cr(5.0), with_alpha(theme.surface_hi, (0.35 * hov + t).min(1.0)));
+        let col = lerp_color(theme.text_dim, theme.text, t.max(hov));
+        if let Some(icon) = c.icon {
+            let ix = if c.label.is_empty() { r.center().x } else { r.left() + 15.0 };
+            draw_icon(&painter, icon, Rect::from_center_size(Pos2::new(ix, r.center().y), Vec2::splat(14.0)), col);
+        }
+        let g = &galleys[k];
+        painter.galley_with_override_text_color(Pos2::new(r.right() - 9.0 - g.size().x, r.center().y - g.size().y / 2.0), g.clone(), col);
+        if resp.clicked() && k != on {
+            clicked = Some(k);
+        }
+        rects.push(r);
+        x = r.right();
+    }
+    painter.rect_stroke(all, cr(7.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.7)), StrokeKind::Inside);
+    (rects, clicked)
+}
+
 /// Frameless text input on a custom rounded field.
 pub fn text_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, theme: &Theme) -> Response {
+    text_input_from(ui, rect, id, value, hint, theme, 12.0)
+}
+
+/// [`text_input`] whose text starts `left` points into the field.
+pub fn text_input_from(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, theme: &Theme, left: f32) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     let t = ui.ctx().animate_bool_with_time(id.with("f"), focused, 0.15);
     {
@@ -279,7 +333,7 @@ pub fn text_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &st
         painter.rect_filled(rect, cr(6.0), lerp_color(with_alpha(theme.bg_bottom, 0.6), with_alpha(theme.bg_bottom, 0.9), t));
         painter.rect_stroke(rect, cr(6.0), Stroke::new(1.0, lerp_color(theme.stroke, theme.accent, t)), StrokeKind::Inside);
     }
-    let inner = rect.shrink2(Vec2::new(12.0, 0.0));
+    let inner = Rect::from_min_max(Pos2::new(rect.left() + left, rect.top()), Pos2::new(rect.right() - 12.0, rect.bottom()));
     let edit = egui::TextEdit::singleline(value)
         .id(id)
         .frame(egui::Frame::NONE)
@@ -370,22 +424,23 @@ pub fn stepper(ui: &mut Ui, rect: Rect, id: Id, value: &mut usize, min: usize, m
 
 /// Text truncated with an ellipsis to fit `max_w`.
 pub fn truncate(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
-    let w = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
-    if w(text) <= max_w {
+    let lay = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::PLACEHOLDER);
+    let whole = lay(text);
+    if whole.size().x <= max_w {
         return text.to_string();
     }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let s: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
-        if w(&s) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars[..lo].iter().collect::<String>() + "\u{2026}"
+    // where each character ends tells how many fit before the "…"
+    let room = max_w - lay("\u{2026}").size().x;
+    let fit = whole.rows.first().map_or(0, |r| r.glyphs.iter().take_while(|g| g.max_x() <= room).count());
+    text.chars().take(fit).chain(['\u{2026}']).collect()
+}
+
+/// [`Painter::text`] for a colour that may change from frame to frame (fading,
+/// hovered). That one keeps its layouts by text, font *and* colour, so it
+/// would shape the text again every time.
+pub fn label(painter: &Painter, pos: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) {
+    let g = painter.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    painter.galley(align.anchor_size(pos, g.size()).min, g, color);
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +479,10 @@ pub enum Icon {
     Expand,
     /// A broom: cleaning up.
     Broom,
+    /// The ring chart.
+    Rings,
+    /// The nested boxes chart.
+    Tiles,
 }
 
 /// Hues that keep their meaning in every theme, for the tinted icon tiles.
@@ -619,6 +678,18 @@ pub fn draw_icon(p: &Painter, icon: Icon, r: Rect, c: Color32) {
         Icon::Expand => {
             p.line(vec![at(-0.55, -0.25), at(0.0, 0.3), at(0.55, -0.25)], st);
         }
+        Icon::Rings => {
+            p.circle_stroke(ctr, s * 0.42, st);
+            p.circle_stroke(ctr, s * 0.17, st);
+            for (x, y) in [(0.0f32, -1.0f32), (0.87, 0.5), (-0.87, 0.5)] {
+                p.line_segment([ctr + Vec2::new(x, y) * s * 0.17, ctr + Vec2::new(x, y) * s * 0.42], st);
+            }
+        }
+        Icon::Tiles => {
+            p.rect_stroke(Rect::from_min_max(at(-0.82, -0.7), at(0.82, 0.7)), cr(s * 0.1), st, StrokeKind::Middle);
+            p.line_segment([at(0.1, -0.7), at(0.1, 0.7)], st);
+            p.line_segment([at(0.1, 0.0), at(0.82, 0.0)], st);
+        }
         Icon::Acorn => acorn(p, ctr, s, c, None),
         Icon::Broom => {
             p.line_segment([at(0.8, -0.8), at(0.12, -0.12)], st);
@@ -665,5 +736,37 @@ pub fn acorn(p: &Painter, ctr: Pos2, s: f32, stroke_c: Color32, fill: Option<(Co
             p.line(c2, st);
             p.line_segment([at(0.0, -0.62), at(0.12, -0.85)], st);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cut found from one layout against trying every length.
+    #[test]
+    fn labels_are_cut_where_they_stop_fitting() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.painter().clone();
+            let f = FontId::proportional(13.0);
+            let w = |s: &str| p.layout_no_wrap(s.to_string(), f.clone(), Color32::PLACEHOLDER).size().x;
+            for name in ["node_modules", "Final Cut Library.fcpbundle", "WAVE AVATAR To.mov", "iiiiiiiiiiiiiiiiii", "a"] {
+                assert_eq!(truncate(&p, name, &f, 1000.0), name);
+                for max in [20.0, 33.0, 60.0, 81.5, 100.0] {
+                    let cut = truncate(&p, name, &f, max);
+                    if w(name) <= max {
+                        assert_eq!(cut, name);
+                        continue;
+                    }
+                    let chars: Vec<char> = name.chars().collect();
+                    let best = (0..chars.len()).rev().find(|n| w(&(chars[..*n].iter().collect::<String>() + "\u{2026}")) <= max).unwrap_or(0);
+                    let n = cut.chars().count() - 1;
+                    assert!(cut.ends_with('\u{2026}') && n.abs_diff(best) <= 1, "{name} at {max}: {n} characters, best is {best}");
+                    assert!(w(&cut) <= max + 1.0, "{name} at {max}: {cut} is {} wide", w(&cut));
+                }
+            }
+        });
+        out.textures_delta.clear(); // nothing is painted here
     }
 }

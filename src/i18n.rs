@@ -309,6 +309,8 @@ mod tests {
                 include_str!("ui/dupes.rs"),
                 include_str!("ui/cleanup.rs"),
                 include_str!("ui/view.rs"),
+                include_str!("ui/explore.rs"),
+                include_str!("ui/lens.rs"),
                 include_str!("ui/modals.rs"),
                 include_str!("ui/cloud.rs"),
                 include_str!("ui/fx.rs"),

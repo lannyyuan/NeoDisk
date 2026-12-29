@@ -29,7 +29,9 @@ pub fn config_dir() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        home_dir().map(|h| h.join("Library/Application Support/SquirrelDisk"))
+        // NeoDisk does not touch an installed SquirrelDisk's settings
+        let name = if crate::isolation::isolated() { crate::brand::NAME } else { "SquirrelDisk" };
+        home_dir().map(|h| h.join("Library/Application Support").join(name))
     }
     #[cfg(windows)]
     {
@@ -59,6 +61,10 @@ pub struct Settings {
     pub rings: usize,
     /// "sunburst" (default) or "treemap".
     pub chart_style: String,
+    /// Charts coloured by file type instead of position.
+    pub color_by_type: bool,
+    /// With conditions, chart only what matches instead of dimming the rest.
+    pub match_only: bool,
     pub watch_fs: bool,
     pub ssh_history: Vec<String>,
     pub backup_folder: Option<String>,
@@ -88,6 +94,8 @@ impl Default for Settings {
             auto_install: true,
             rings: 6,
             chart_style: "sunburst".into(),
+            color_by_type: false,
+            match_only: false,
             watch_fs: true,
             ssh_history: Vec::new(),
             backup_folder: None,

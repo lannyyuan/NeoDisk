@@ -3,7 +3,6 @@
 use super::app::App;
 use super::theme::{lighten, with_alpha, Theme};
 use super::widgets::{self, bold, cr, font};
-use crate::sound::Sfx;
 use crate::i18n::tr;
 use crate::tree::fmt_size;
 use eframe::egui::{self, Align2, Color32, Id, LayerId, Order, Pos2, Rect, Shape, Stroke, Vec2};
@@ -254,8 +253,7 @@ impl App {
             if d.over_bin {
                 let ok = self.sessions.get_mut(d.session).map(|s| s.collect(d.node)).unwrap_or(false);
                 if ok {
-                    self.sfx(Sfx::Plop);
-                    self.bin_bounce = 1.0;
+                    self.collected(d.session, d.node);
                     let colors = [d.color, lighten(d.color, 0.15), theme.warn, theme.accent2];
                     self.particles.burst(rect.center(), 26, &colors, 260.0, Some(self.bin_rect.center()));
                 } else {

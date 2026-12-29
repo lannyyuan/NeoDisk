@@ -1,0 +1,8 @@
+NeoDisk is based on SquirrelDisk (https://github.com/adileo/squirreldisk), AGPL-3.0. Source: https://github.com/lannyyuan/NeoDisk
+
+NeoDisk R1.2 for ANA OS is a modified version of SquirrelDisk 2.7.0.
+SquirrelDisk (c) 2023-2026 Adileo Barone, https://github.com/adileo/squirreldisk
+License: GNU AGPL 3.0 only (the file LICENSE beside this one).
+
+The complete source of this build is neodisk-source.tar.gz beside this file.
+NeoDisk is its own program: it is not linked with any other part of ANA OS.

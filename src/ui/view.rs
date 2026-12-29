@@ -3,6 +3,7 @@
 use super::app::{App, CtxMenu, DeleteItem, Modal, Screen, Target};
 use super::fx::Drag;
 use super::shader;
+use super::perf::span;
 use super::sunburst::{self, Geometry, SegKind, SegStyle, View};
 use super::theme::{lerp_color, lighten, with_alpha, Theme};
 use super::widgets::{self, bold, cr, display, font, BtnStyle, Icon};
@@ -78,7 +79,7 @@ pub fn node_label(t: &Tree, id: u32) -> String {
     }
 }
 
-fn view_label(t: &Tree, v: View) -> String {
+pub fn view_label(t: &Tree, v: View) -> String {
     if v.skip > 0 {
         let n = t.child_count(v.node).saturating_sub(v.skip);
         trf("{count} smaller items", &[("count", &fmt_count(n as u64))])
@@ -99,14 +100,14 @@ impl App {
                 v = t.get(v).parent;
             }
             let fix = v != s.view.node;
-            let pv_dead = !t.is_alive(s.panel_view.node);
             drop(t);
             if fix {
-                s.view = View::node(if v == NONE { 0 } else { v });
+                s.set_view(View::node(if v == NONE { 0 } else { v }), None);
             }
-            if fix || pv_dead {
-                s.panel_view = s.view;
-            }
+        }
+        {
+            let _t = span("begin");
+            self.explore_begin(ui.ctx(), si);
         }
 
         // --- top bar
@@ -116,26 +117,48 @@ impl App {
         self.window_drag_area(ui, Rect::from_min_size(screen.min, Vec2::new(screen.width(), bar_h + 4.0)));
         self.top_bar(ui, bar, si);
 
-        let body = Rect::from_min_max(Pos2::new(screen.left(), bar.bottom() + 4.0), screen.max);
-        let panel_w = (body.width() * 0.36).clamp(300.0, 440.0);
+        // list on the left, chart on the right, what is selected and what is
+        // collected in a dock below both
+        let body = Rect::from_min_max(Pos2::new(screen.left() + 14.0, bar.bottom() + 6.0), screen.max - Vec2::splat(12.0));
+        let dock = Rect::from_min_max(Pos2::new(body.left(), body.bottom() - 58.0), body.max);
+        let panel_w = (body.width() * 0.36).clamp(320.0, 460.0);
         let sponsor = self.sponsor();
-        let banner = Rect::from_min_max(Pos2::new(body.right() - panel_w - 16.0, body.bottom() - 16.0 - 52.0), Pos2::new(body.right() - 16.0, body.bottom() - 16.0));
-        // without a sponsor the panel takes the banner's place
-        let panel_bottom = if sponsor.is_some() { banner.top() - 10.0 } else { body.bottom() - 16.0 };
-        let panel = Rect::from_min_max(Pos2::new(body.right() - panel_w - 16.0, body.top() + 6.0), Pos2::new(body.right() - 16.0, panel_bottom));
-        let chart = Rect::from_min_max(Pos2::new(body.left() + 8.0, body.top()), Pos2::new(panel.left() - 8.0, body.bottom() - 76.0));
-        let collector = Rect::from_min_size(Pos2::new(body.left() + 20.0, body.bottom() - 70.0), Vec2::new((chart.width() - 24.0).min(460.0), 54.0));
+        let banner = Rect::from_min_size(Pos2::new(body.left(), dock.top() - 10.0 - 52.0), Vec2::new(panel_w, 52.0));
+        // without a sponsor the list takes the banner's place
+        let panel_bottom = if sponsor.is_some() { banner.top() - 10.0 } else { dock.top() - 10.0 };
+        let panel = Rect::from_min_max(body.min, Pos2::new(body.left() + panel_w, panel_bottom));
+        let area = Rect::from_min_max(Pos2::new(panel.right() + 16.0, body.top()), Pos2::new(body.right(), dock.top() - 10.0));
+        let strip = Rect::from_min_max(Pos2::new(area.left() + 2.0, area.bottom() - 62.0), area.max);
+        let chart = Rect::from_min_max(Pos2::new(area.left(), area.top() + 26.0), Pos2::new(area.right(), strip.top() - 8.0));
+        let bin_w = (body.width() * 0.34).clamp(330.0, 420.0);
+        let collector = Rect::from_min_max(Pos2::new(dock.right() - bin_w, dock.top()), dock.max);
+        let inspector = Rect::from_min_max(dock.min, Pos2::new(collector.left() - 10.0, dock.bottom()));
 
-        if self.settings.chart_style == "treemap" {
-            self.treemap_ui(ui, chart, panel, si);
-        } else {
-            self.chart_ui(ui, chart, panel, si);
+        {
+            let _t = span("chart");
+            if self.settings.chart_style == "treemap" {
+                self.treemap_ui(ui, chart, si);
+            } else {
+                self.chart_ui(ui, chart, si);
+            }
         }
-        self.panel_ui(ui, panel, si);
+        self.tools_ui(ui, area, si);
+        {
+            let _t = span("strip");
+            self.strip_ui(ui, strip, si);
+        }
+        {
+            let _t = span("list");
+            self.list_ui(ui, panel, si);
+        }
         if let Some(choice) = sponsor {
             self.sponsor_banner(ui, banner, "panel", choice);
         }
-        self.collector_ui(ui, collector, si);
+        {
+            let _t = span("dock");
+            self.inspector_ui(ui, inspector, si);
+            self.collector_ui(ui, collector, si);
+        }
 
         // Linux: follow the view with inotify watches
         let s = &mut self.sessions[si];
@@ -256,12 +279,13 @@ impl App {
         }
     }
 
-    fn chart_ui(&mut self, ui: &mut Ui, chart: Rect, panel: Rect, si: usize) {
+    fn chart_ui(&mut self, ui: &mut Ui, chart: Rect, si: usize) {
         let theme = self.theme.clone();
         let rings = self.settings.rings.clamp(3, 9);
         let radius = (chart.width().min(chart.height()) / 2.0 - 18.0).max(60.0);
         let geo = Geometry::new(chart.center(), radius, rings);
         self.sessions[si].geo = Some(geo);
+        self.mark("center", Rect::from_center_size(geo.center, Vec2::splat(8.0)));
         let dragging_node = self.drag.as_ref().filter(|d| d.session == si).map(|d| d.node);
         let modal_open = self.modal.is_some() || self.ctx_menu.is_some();
 
@@ -269,9 +293,10 @@ impl App {
         {
             let s = &mut self.sessions[si];
             if let Target::Volume(v) = &s.target {
-                if s.free_at.elapsed().as_secs_f32() > 2.0 {
+                if s.free_at.elapsed().as_secs_f32() > 2.0 || s.free_seen != crate::disks::changes() {
                     s.free_space = if crate::scan::demo::enabled() { v.available } else { crate::scan::platform::volume_space(std::path::Path::new(&v.mount)).map(|x| x.1).unwrap_or(v.available) };
                     s.free_at = Instant::now();
+                    s.free_seen = crate::disks::changes();
                 }
             }
         }
@@ -281,17 +306,21 @@ impl App {
             let t = s.tree.read().unwrap();
             let free = if s.view == View::node(t.root) && matches!(s.target, Target::Volume(_)) { s.free_space } else { 0 };
             // include free space (MB resolution) so the slice follows deletions
-            let sig = (t.version ^ (free >> 20).rotate_left(40), s.view, rings, radius as i32, theme.name.to_string());
-            let view_changed = sig.1 != s.layout_sig.1 || sig.2 != s.layout_sig.2 || sig.4 != s.layout_sig.4;
+            let (only, by_type) = (self.settings.match_only, self.settings.color_by_type);
+            let sig = (t.version ^ (free >> 20).rotate_left(40), s.view, rings, radius as i32, theme.name.to_string(), s.lens_sig(only, by_type));
+            let view_changed = sig.1 != s.layout_sig.1 || sig.2 != s.layout_sig.2 || sig.4 != s.layout_sig.4 || sig.5 != s.layout_sig.5;
             let interval = if s.is_scanning() { 160 } else { 30 };
             if sig != s.layout_sig && (view_changed || s.last_layout.elapsed().as_millis() > interval) {
-                let segs = sunburst::layout(&t, s.view, &geo, rings, &theme, free);
+                let _t = span("layout");
+                let segs = sunburst::layout(s.lens(&t, only, by_type), s.view, &geo, rings, &theme, free);
                 drop(t);
                 let intro = s.intro && !s.is_scanning();
                 s.anim.set_target(&segs, intro || s.intro);
                 s.intro = false;
                 s.layout_sig = sig;
                 s.last_layout = Instant::now();
+            } else if sig != s.layout_sig {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(interval as u64));
             }
         }
 
@@ -305,24 +334,14 @@ impl App {
         };
         {
             let s = &mut self.sessions[si];
-            s.hovered_key = hit.as_ref().map(|a| a.key).or(s.list_hover.map(|n| n as u64));
-            let in_panel = pointer.is_some_and(|p| panel.contains(p));
-            if let Some(a) = &hit {
-                s.panel_view = match a.kind {
-                    SegKind::Node(Kind::Dir | Kind::Hidden) if a.d > 0.5 && s.can_enter(a.node) => View::node(a.node),
-                    SegKind::Group { parent, skip, .. } if a.d > 0.5 => View { node: parent, skip },
-                    _ if a.d < 0.5 => s.view,
-                    SegKind::Free => s.view,
-                    _ => {
-                        let t = s.tree.read().unwrap();
-                        if t.is_alive(a.node) { View::node(t.get(a.node).parent) } else { s.view }
-                    }
-                };
-                s.selected = if a.d > 0.5 && a.kind != SegKind::Free { Some(a.node) } else { None };
-            } else if !in_panel && self.drag.is_none() {
-                s.panel_view = s.view;
-                s.selected = None;
-            }
+            // S-04: the row under the pointer lights up the chart, and the
+            // other way round; neither changes what is shown or selected
+            let from_list = s.list_hover.and_then(|n| {
+                let t = s.tree.read().unwrap();
+                Some(n).filter(|n| t.is_alive(*n)).and_then(|n| s.chart_key(&t, n, false))
+            });
+            s.hovered_key = hit.as_ref().map(|a| a.key).or(from_list);
+            s.ex.chart_hover = hit.as_ref().filter(|a| a.d > 0.5 && a.kind != SegKind::Free).map(|a| a.node);
         }
         if hit.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -330,23 +349,24 @@ impl App {
         let tip = hit.as_ref().filter(|a| a.d > 0.5).map(|a| (a.key, a.node, a.kind));
         self.path_tip(ui.ctx(), si, tip, pointer, &theme);
         if resp.clicked() {
-            if let Some(a) = hit.clone() {
-                self.chart_click(si, &a);
-            }
-        }
-        if resp.double_clicked() {
-            if let Some(a) = &hit {
-                if matches!(a.kind, SegKind::Node(Kind::File)) {
-                    let path = self.sessions[si].tree.read().unwrap().path(a.node);
-                    if self.sessions[si].source().is_local() {
-                        super::app::os_open(&path, false);
+            if let (Some(a), Some(p)) = (&hit, pointer) {
+                if self.still_entering(ui.ctx(), p) {
+                    // the rest of a double click: the folder is entered already
+                } else if a.d < 0.5 {
+                    if self.sessions[si].go_up() {
+                        self.sfx(Sfx::BlipDown);
                     }
+                } else {
+                    self.sunburst_click(ui.ctx(), si, a, p);
                 }
             }
         }
         if resp.secondary_clicked() {
             if let (Some(a), Some(p)) = (&hit, pointer) {
                 if matches!(a.kind, SegKind::Node(_)) {
+                    if a.d > 0.5 {
+                        self.chart_pick(si, a.node, a.kind);
+                    }
                     self.ctx_menu = Some(CtxMenu { session: si, node: a.node, pos: p, opened: Instant::now() });
                 }
             }
@@ -365,22 +385,16 @@ impl App {
                 }
             }
         }
-        if !modal_open && self.drag.is_none() && ui.ctx().input(|i| i.key_pressed(egui::Key::Delete)) {
-            if let Some(a) = &hit {
-                if self.sessions[si].collect(a.node) {
-                    self.sfx(Sfx::Plop);
-                    self.bin_bounce = 1.0;
-                }
-            }
-        }
 
         // --- animate
+        let animate = span("animate");
         let dt = self.dt;
         {
             let s = &mut self.sessions[si];
             let hk = s.hovered_key;
             s.anim.step(dt, hk);
         }
+        drop(animate);
 
         // --- background decoration
         {
@@ -390,18 +404,20 @@ impl App {
         }
 
         // --- geometry
+        let build = span("geometry");
         let s = &mut self.sessions[si];
         let t = s.tree.read().unwrap();
         let root = t.root;
         let collector = s.collector.clone();
         let draw = s.anim.draw_list();
-        let mut verts = std::mem::take(&mut s.verts);
-        let mut idx = std::mem::take(&mut s.idx);
+        // the buffers of the last frame, if it is painted and gone
+        let (mut verts, mut idx) = s.last_frame.take().and_then(|f| Arc::try_unwrap(f).ok()).map_or_else(Default::default, |f| (f.vertices, f.indices));
         let scanning = s.is_scanning();
         let junk = if self.settings.cleanup_stripes { s.junk.found.clone() } else { None };
         sunburst::build_vertices(
             &draw,
             &geo,
+            theme.bg_bottom,
             |a| {
                 let mut flags = 0.0;
                 if let SegKind::Node(k) = a.kind {
@@ -431,7 +447,7 @@ impl App {
         let center_anim_color = s.anim.anims.get(&s.view.key()).map(|a| a.color);
         let view = s.view;
         let center_label = view_label(&t, view);
-        let center_size = sunburst::view_size(&t, view);
+        let center_size = s.shown_size(&s.lens(&t, self.settings.match_only, false));
         let hovered_label = hovered_anim.as_ref().map(|a| match a.kind {
             SegKind::Group { count, .. } => (trf("{count} smaller items", &[("count", &fmt_count(count as u64))]), a.size),
             SegKind::Free => (tr("Free space").to_string(), a.size),
@@ -440,22 +456,34 @@ impl App {
         drop(t);
 
         let screen = ui.ctx().content_rect();
-        if let Some(gl) = &self.gl {
+        let frame = {
             let frame = shader::Frame {
-                vertices: verts.clone(),
-                indices: idx.clone(),
+                vertices: verts,
+                indices: idx,
                 screen: [screen.width(), screen.height()],
                 center: [geo.center.x, geo.center.y],
                 time: self.time as f32,
                 fx: self.settings.shader_fx,
             };
-            ui.painter().with_clip_rect(chart.expand(30.0)).add(shader::callback(gl.clone(), Arc::new(frame), screen));
+            Arc::new(frame)
+        };
+        if let Some(gl) = &self.gl {
+            ui.painter().with_clip_rect(chart.expand(30.0)).add(shader::callback(gl.clone(), frame.clone(), screen));
         } else {
-            cpu_mesh(ui.painter(), &verts, &idx);
+            cpu_mesh(ui.painter(), &frame.vertices, &frame.indices);
         }
         let s = &mut self.sessions[si];
-        s.verts = verts;
-        s.idx = idx;
+        s.last_frame = Some(frame);
+        drop(build);
+
+        // --- the selection
+        let shown = {
+            let t = s.tree.read().unwrap();
+            s.ex.sel.filter(|n| t.is_alive(*n)).and_then(|n| s.chart_key(&t, n, false))
+        };
+        if let Some(a) = shown.and_then(|k| s.anim.anims.get(&k)) {
+            outline(ui.painter(), &geo, a, if theme.dark { Color32::WHITE } else { theme.text });
+        }
 
         // --- center label
         let p = ui.painter();
@@ -595,28 +623,6 @@ impl App {
         }
     }
 
-    fn chart_click(&mut self, si: usize, a: &sunburst::Anim) {
-        let s = &mut self.sessions[si];
-        if a.d < 0.5 {
-            if s.go_up() {
-                self.sfx(Sfx::BlipDown);
-            }
-            return;
-        }
-        match a.kind {
-            SegKind::Group { parent, skip, .. } => {
-                s.navigate(View { node: parent, skip });
-                self.sfx(Sfx::Blip);
-            }
-            SegKind::Node(Kind::Dir | Kind::Hidden) if s.can_enter(a.node) => {
-                s.navigate(View::node(a.node));
-                self.sfx(Sfx::Blip);
-            }
-            SegKind::Node(Kind::SmallFiles) => self.expand(si, a.node),
-            _ => {}
-        }
-    }
-
     pub fn expand(&mut self, si: usize, node: u32) {
         let s = &self.sessions[si];
         let expandable = {
@@ -634,6 +640,7 @@ impl App {
         std::thread::spawn(move || {
             expand_small(&tree, node);
             flag.store(false, Ordering::Relaxed);
+            crate::wake::ui();
         });
         self.sfx(Sfx::Blip);
     }
@@ -677,207 +684,6 @@ impl App {
         };
         self.drag = Some(Drag { session: si, node, label, size, color, pos: at, vel: Vec2::ZERO, over_bin: false, started: Instant::now() });
         self.sfx(Sfx::Pick);
-    }
-
-    fn panel_ui(&mut self, ui: &mut Ui, panel: Rect, si: usize) {
-        let theme = self.theme.clone();
-        {
-            let p = ui.painter();
-            widgets::shadow(p, panel, 18.0, 0.5, &theme);
-            p.rect_filled(panel, cr(12.0), with_alpha(theme.surface, if theme.dark { 0.72 } else { 0.9 }));
-            p.rect_stroke(panel, cr(12.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.6)), egui::StrokeKind::Inside);
-        }
-        let treemap_mode = self.settings.chart_style == "treemap";
-        let s = &self.sessions[si];
-        let pv = s.panel_view;
-        let selected = s.selected;
-        let list_hover_before = s.list_hover;
-        let t = s.tree.read().unwrap();
-        if !t.is_alive(pv.node) {
-            return;
-        }
-        let mut kids = t.sorted_children(pv.node);
-        if pv.skip > 0 {
-            kids = kids.split_off(pv.skip.min(kids.len()));
-        }
-        let total = sunburst::view_size(&t, pv).max(1);
-        let title = if pv.node == t.root && pv.skip == 0 { s.title.clone() } else { view_label(&t, pv) };
-        let files = t.get(pv.node).files;
-        let inner = panel.shrink2(Vec2::new(18.0, 16.0));
-
-        // header
-        let p = ui.painter().clone();
-        let size_txt = fmt_size(total);
-        let sg = p.layout_no_wrap(size_txt.clone(), display(20.0), theme.text);
-        let tw = inner.width() - sg.size().x - 14.0;
-        let tt = widgets::truncate(&p, &title, &display(18.0), tw);
-        p.text(inner.left_top() + Vec2::new(0.0, 2.0), Align2::LEFT_TOP, tt, display(20.0), theme.text);
-        p.galley(Pos2::new(inner.right() - sg.size().x, inner.top() + 1.0), sg, theme.text);
-        // live counts change fast: keep them compact until the scan is done
-        let count = |n: u64| if s.is_scanning() { crate::tree::fmt_count_compact(n) } else { fmt_count(n) };
-        let sub = trf("{files} files · {items} items", &[("files", &count(files as u64)), ("items", &count(kids.len() as u64))]);
-        p.text(inner.left_top() + Vec2::new(0.0, 32.0), Align2::LEFT_TOP, sub, font(12.0), theme.text_faint);
-
-        // hidden space: say what it is
-        let mut note_h = 0.0;
-        if t.get(pv.node).kind == Kind::Hidden {
-            let text = tr("Space in use on the disk that is not in files the scan could read. It cannot be opened or deleted from here.");
-            let g = p.layout(text.to_string(), font(12.0), theme.text_dim, inner.width());
-            note_h = g.size().y + 10.0;
-            p.galley(inner.left_top() + Vec2::new(0.0, 56.0), g, theme.text_dim);
-        }
-
-        // rows
-        let row_h = 30.0;
-        let top = inner.top() + 58.0 + note_h;
-        let footer_h = if pv.node == t.root && matches!(s.target, Target::Volume(_)) { 64.0 } else { 26.0 };
-        let avail = inner.bottom() - footer_h - top;
-        let max_rows = ((avail / row_h).floor() as usize).max(1);
-        let overflow = kids.len() > max_rows;
-        let show = if overflow { max_rows - 1 } else { kids.len() };
-        struct Row {
-            node: u32,
-            label: String,
-            size: u64,
-            color: Color32,
-            kind: Kind,
-            denied: bool,
-            collected: bool,
-        }
-        let rows: Vec<Row> = kids[..show]
-            .iter()
-            .map(|&c| {
-                let n = t.get(c);
-                let color = (if treemap_mode { s.treemap.color_of(c as u64) } else { s.anim.anims.get(&(c as u64)).map(|a| a.color) }).unwrap_or(match n.kind {
-                    Kind::Dir | Kind::File => theme.wheel_at(0.0),
-                    _ => theme.neutral,
-                });
-                Row { node: c, label: node_label(&t, c), size: n.size, color, kind: n.kind, denied: n.denied(), collected: s.is_collected(&t, c) }
-            })
-            .collect();
-        let more = if overflow {
-            let rest: u64 = kids[show..].iter().map(|c| t.get(*c).size).sum();
-            Some((kids.len() - show, rest, View { node: pv.node, skip: pv.skip + show }))
-        } else {
-            None
-        };
-        let hovered_path = selected.or(list_hover_before).filter(|n| t.is_alive(*n) && t.get(*n).kind != Kind::Hidden).map(|n| t.path(n));
-        let is_root_volume = pv.node == t.root && pv.skip == 0;
-        drop(t);
-
-        let mut new_hover = None;
-        let mut action: Option<(u32, Kind, u8)> = None; // 0 click, 1 double, 2 context
-        for (k, r) in rows.iter().enumerate() {
-            let rr = Rect::from_min_size(Pos2::new(inner.left() - 8.0, top + k as f32 * row_h), Vec2::new(inner.width() + 16.0, row_h - 2.0));
-            let id = Id::new(("row", si, r.node));
-            let resp = ui.interact(rr, id, Sense::click_and_drag());
-            let hl = resp.hovered() || selected == Some(r.node);
-            let h = ui.ctx().animate_bool_with_time(id.with("h"), hl, 0.1);
-            if resp.hovered() {
-                new_hover = Some(r.node);
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let p = ui.painter();
-            if h > 0.0 {
-                p.rect_filled(rr, cr(8.0), with_alpha(theme.surface_hi, h));
-            }
-            let dot = Pos2::new(rr.left() + 16.0, rr.center().y - 1.0);
-            match r.kind {
-                Kind::Dir => {
-                    p.circle_filled(dot, 5.0 + h, r.color);
-                }
-                Kind::File => {
-                    p.rect_filled(Rect::from_center_size(dot, Vec2::splat(9.0 + h)), cr(2.5), r.color);
-                }
-                _ => {
-                    p.circle_stroke(dot, 4.5 + h, Stroke::new(1.8, r.color));
-                }
-            }
-            let tc = if r.collected { theme.text_faint } else if matches!(r.kind, Kind::SmallFiles | Kind::Hidden | Kind::Mount) { theme.text_dim } else { theme.text };
-            let sz = fmt_size(r.size);
-            let sw = p.layout_no_wrap(sz.clone(), bold(12.5), theme.text).size().x;
-            let lw = rr.width() - 44.0 - sw - 12.0 - if r.denied { 60.0 } else { 0.0 };
-            let lbl = widgets::truncate(p, &r.label, &font(13.0), lw);
-            p.text(Pos2::new(rr.left() + 30.0, rr.center().y - 1.0), Align2::LEFT_CENTER, lbl, font(13.0), tc);
-            if r.denied {
-                p.text(Pos2::new(rr.right() - 16.0 - sw - 10.0, rr.center().y - 1.0), Align2::RIGHT_CENTER, tr("no access"), font(11.0), theme.warn);
-            }
-            if r.collected {
-                widgets::draw_icon(p, Icon::Acorn, Rect::from_center_size(Pos2::new(rr.right() - 16.0 - sw - 14.0, rr.center().y - 1.0), Vec2::splat(12.0)), theme.warn);
-            }
-            p.text(Pos2::new(rr.right() - 12.0, rr.center().y - 1.0), Align2::RIGHT_CENTER, sz, bold(12.5), lerp_color(theme.text_dim, theme.text, h));
-            if resp.drag_started() && !matches!(r.kind, Kind::Hidden | Kind::Mount) {
-                let at = resp.interact_pointer_pos().unwrap_or(rr.center());
-                self.begin_drag(si, r.node, r.color, at);
-            } else if resp.double_clicked() {
-                action = Some((r.node, r.kind, 1));
-            } else if resp.clicked() {
-                action = Some((r.node, r.kind, 0));
-            } else if resp.secondary_clicked() {
-                action = Some((r.node, r.kind, 2));
-            }
-        }
-        if let Some((n, rest, v)) = more {
-            let rr = Rect::from_min_size(Pos2::new(inner.left() - 8.0, top + show as f32 * row_h), Vec2::new(inner.width() + 16.0, row_h - 2.0));
-            let id = Id::new(("row-more", si));
-            let resp = ui.interact(rr, id, Sense::click());
-            let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.1);
-            let p = ui.painter();
-            p.rect_filled(rr, cr(8.0), with_alpha(theme.surface_hi, h));
-            p.text(Pos2::new(rr.left() + 30.0, rr.center().y), Align2::LEFT_CENTER, trf("{count} more items…", &[("count", &fmt_count(n as u64))]), font(13.0), theme.text_dim);
-            p.text(Pos2::new(rr.right() - 12.0, rr.center().y), Align2::RIGHT_CENTER, fmt_size(rest), bold(12.5), theme.text_dim);
-            if resp.clicked() {
-                self.sessions[si].navigate(v);
-                self.sfx(Sfx::Blip);
-            }
-        }
-        if rows.is_empty() {
-            let p = ui.painter();
-            p.text(Pos2::new(inner.center().x, top + 40.0), Align2::CENTER_CENTER, if self.sessions[si].is_scanning() { tr("Scanning…") } else { tr("Empty") }, font(13.0), theme.text_faint);
-        }
-
-        // footer
-        let p = ui.painter();
-        let fy = inner.bottom() - footer_h + 8.0;
-        p.line_segment([Pos2::new(inner.left(), fy - 6.0), Pos2::new(inner.right(), fy - 6.0)], Stroke::new(1.0, with_alpha(theme.stroke, 0.7)));
-        if is_root_volume {
-            if let Target::Volume(v) = &self.sessions[si].target {
-                let free = if crate::scan::demo::enabled() { v.available } else { crate::scan::platform::volume_space(std::path::Path::new(&v.mount)).map(|x| x.1).unwrap_or(v.available) };
-                let collected = self.sessions[si].collected_size();
-                p.circle_filled(Pos2::new(inner.left() + 8.0, fy + 10.0), 4.0, theme.text_dim);
-                p.text(Pos2::new(inner.left() + 22.0, fy + 10.0), Align2::LEFT_CENTER, tr("Free space"), font(13.0), theme.text_dim);
-                p.text(Pos2::new(inner.right() - 4.0, fy + 10.0), Align2::RIGHT_CENTER, fmt_size(free), bold(12.5), theme.text_dim);
-                p.text(Pos2::new(inner.left() + 22.0, fy + 34.0), Align2::LEFT_CENTER, tr("Free + collected"), font(13.0), theme.text_dim);
-                p.text(Pos2::new(inner.left() + 4.0, fy + 34.0), Align2::LEFT_CENTER, "~", font(13.0), theme.text_dim);
-                p.text(Pos2::new(inner.right() - 4.0, fy + 34.0), Align2::RIGHT_CENTER, fmt_size(free + collected), bold(12.5), theme.ok);
-            }
-        } else if let Some(path) = hovered_path {
-            let pth = widgets::truncate(p, &path, &font(11.0), inner.width());
-            p.text(Pos2::new(inner.left(), fy + 8.0), Align2::LEFT_CENTER, pth, font(11.0), theme.text_faint);
-        }
-
-        let s = &mut self.sessions[si];
-        s.list_hover = new_hover;
-        if let Some((node, kind, how)) = action {
-            match (how, kind) {
-                (2, _) => {
-                    let pos = ui.ctx().input(|i| i.pointer.latest_pos()).unwrap_or(panel.center());
-                    self.ctx_menu = Some(CtxMenu { session: si, node, pos, opened: Instant::now() });
-                }
-                (0, Kind::Dir | Kind::Hidden) if s.can_enter(node) => {
-                    s.navigate(View::node(node));
-                    self.sfx(Sfx::Blip);
-                }
-                (0, Kind::SmallFiles) => self.expand(si, node),
-                (1, Kind::File) => {
-                    let path = s.tree.read().unwrap().path(node);
-                    if s.source().is_local() {
-                        super::app::os_open(&path, false);
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 
     fn collector_ui(&mut self, ui: &mut Ui, rect: Rect, si: usize) {
@@ -1072,6 +878,9 @@ impl App {
         origin.x = origin.x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
         origin.y = origin.y.min(screen.bottom() - h - 8.0).max(screen.top() + 8.0);
         let appear = (opened.elapsed().as_secs_f32() / 0.12).min(1.0);
+        if appear < 1.0 {
+            ctx.request_repaint();
+        }
         let mut chosen = None;
         let mut rect_out = Rect::NOTHING;
         egui::Area::new(Id::new("ctx-menu")).order(egui::Order::Foreground).fixed_pos(origin).show(ctx, |ui| {
@@ -1105,16 +914,15 @@ impl App {
                     self.sessions[si].navigate(View::node(node));
                     self.sfx(Sfx::Blip);
                 }
-                1 => super::app::os_open(&path, false),
-                2 => super::app::os_open(&path, true),
+                1 => self.open_path(&path, false),
+                2 => self.open_path(&path, true),
                 3 => {
                     ctx.copy_text(path);
                     self.toasts.push(tr("Path copied").into(), theme.accent);
                 }
                 4 => {
                     if self.sessions[si].collect(node) {
-                        self.sfx(Sfx::Plop);
-                        self.bin_bounce = 1.0;
+                        self.collected(si, node);
                     }
                 }
                 5 => self.rescan(si, node),
@@ -1131,6 +939,26 @@ impl App {
         }
         let _ = TAU;
     }
+}
+
+/// The edge of a segment, to show the selection.
+fn outline(p: &egui::Painter, geo: &Geometry, a: &sunburst::Anim, color: Color32) {
+    if a.d < 0.5 || a.alpha < 0.3 {
+        return;
+    }
+    let (r0, r1) = geo.radii(a.d);
+    let stroke = Stroke::new(2.0, with_alpha(color, a.alpha));
+    let span = a.a1 - a.a0;
+    if span > TAU - 0.01 {
+        p.circle_stroke(geo.center, r0 + 1.0, stroke);
+        p.circle_stroke(geo.center, r1 - 1.0, stroke);
+        return;
+    }
+    let n = ((span * r1 / 5.0).ceil() as usize).clamp(1, 128);
+    let at = |i: usize| a.a0 + span * i as f32 / n as f32;
+    let mut pts: Vec<Pos2> = (0..=n).map(|i| geo.point(r1 - 1.0, at(i))).collect();
+    pts.extend((0..=n).rev().map(|i| geo.point(r0 + 1.0, at(i))));
+    p.add(Shape::closed_line(pts, stroke));
 }
 
 /// CPU fallback when OpenGL shaders are unavailable.

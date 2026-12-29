@@ -244,6 +244,9 @@ impl Sponsors {
                 *c.lock().unwrap() = wire::read_catalog_file(&file).unwrap_or_default();
                 return;
             }
+            if crate::isolation::isolated() {
+                return; // no catalog: no banner, no counts
+            }
             if let Some(ads) = wire::fetch_catalog(false) {
                 images::prune_cache(&ads);
                 *c.lock().unwrap() = ads;

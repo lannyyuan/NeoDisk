@@ -1,5 +1,5 @@
-//! Hooks into the system: "Scan with SquirrelDisk" in the file manager's
-//! menu for folders, and the `squirreldisk` command in the terminal.
+//! Hooks into the system: "Scan with NeoDisk" in the file manager's
+//! menu for folders, and the `NeoDisk` command in the terminal.
 //!
 //! Everything here is per user (no admin rights, except for the command on
 //! macOS when `/usr/local/bin` isn't writable) and best effort: failures
@@ -21,7 +21,7 @@ fn target() -> Option<PathBuf> {
     Some(crate::cli::absolute(&exe))
 }
 
-/// `…/SquirrelDisk.app` when running from a bundle.
+/// `…/NeoDisk.app` when running from a bundle.
 #[cfg(target_os = "macos")]
 fn app_bundle(exe: &Path) -> Option<&Path> {
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))
@@ -32,7 +32,7 @@ fn app_bundle(exe: &Path) -> Option<&Path> {
 /// points at it breaks as soon as it goes away.
 fn check_location(t: &Path) -> Result<(), String> {
     if t.to_string_lossy().contains("/AppTranslocation/") || t.starts_with("/Volumes/") {
-        return Err(tr("Move SquirrelDisk to Applications first").to_string());
+        return Err(tr("Move NeoDisk to Applications first").to_string());
     }
     Ok(())
 }
@@ -40,7 +40,7 @@ fn check_location(t: &Path) -> Result<(), String> {
 // ----------------------------------------------------------------------------
 // Folder menu
 
-/// Adds or removes "Scan with SquirrelDisk" for folders. Called when the
+/// Adds or removes "Scan with NeoDisk" for folders. Called when the
 /// setting changes, and at launch while it's on, so the entry follows the
 /// app if it moves (and the language).
 pub fn set_folder_menu(on: bool) -> Result<(), String> {
@@ -48,14 +48,14 @@ pub fn set_folder_menu(on: bool) -> Result<(), String> {
     if on {
         check_location(&t)?;
     }
-    imp::set_folder_menu(on, &t, tr("Scan with SquirrelDisk")).map_err(|e| e.to_string())
+    imp::set_folder_menu(on, &t, tr("Scan with NeoDisk")).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
 
-    const WORKFLOW: &str = "Scan with SquirrelDisk.workflow";
+    const WORKFLOW: &str = "Scan with NeoDisk.workflow";
 
     /// A Quick Action (Finder: right click → Quick Actions) in
     /// `~/Library/Services`, written from the templates in
@@ -253,7 +253,7 @@ fn shell_quote(s: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(windows, allow(dead_code))]
 pub enum Cli {
-    /// `squirreldisk` runs this app, from this path.
+    /// `NeoDisk` runs this app, from this path.
     Installed(PathBuf),
     /// Can be installed at this path.
     Missing(PathBuf),
@@ -263,15 +263,15 @@ pub enum Cli {
     Unavailable(String),
 }
 
-/// Where `squirreldisk` goes: `/usr/local/bin` on macOS (on the default
+/// Where `NeoDisk` goes: `/usr/local/bin` on macOS (on the default
 /// PATH), `~/.local/bin` on Linux (on the PATH of most distributions).
 /// Windows: the installer adds its folder to the PATH.
 #[cfg(unix)]
 fn cli_link() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        Some(PathBuf::from("/usr/local/bin/squirreldisk"))
+        Some(PathBuf::from("/usr/local/bin").join(crate::brand::NAME))
     } else {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/squirreldisk"))
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin").join(crate::brand::NAME))
     }
 }
 
@@ -309,7 +309,7 @@ pub fn cli_status() -> Cli {
 fn cli_exe(target: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     if let Some(app) = app_bundle(target) {
-        return app.join("Contents/MacOS/squirreldisk");
+        return app.join("Contents/MacOS").join(crate::brand::NAME);
     }
     target.to_path_buf()
 }

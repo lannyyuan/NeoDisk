@@ -243,7 +243,7 @@ impl App {
         let x0 = body.left();
         {
             let p = ui.painter();
-            p.text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("What should SquirrelDisk clean?"), display(24.0), theme.text);
+            p.text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("What should NeoDisk clean?"), display(24.0), theme.text);
             y += 38.0;
             let sub = tr("Pick a disk: it is scanned, then you see the caches, logs and leftovers that can go, and choose what to delete.");
             let g = p.layout(sub.to_string(), font(13.0), theme.text_dim, body.width());
@@ -384,7 +384,7 @@ impl App {
         } else if found.is_none() {
             Some((tr("Looking for what can be cleaned…"), ""))
         } else if count == 0 {
-            Some((tr("Nothing to clean here"), tr("No caches, logs or leftovers that SquirrelDisk knows of.")))
+            Some((tr("Nothing to clean here"), tr("No caches, logs or leftovers that NeoDisk knows of.")))
         } else {
             None
         };

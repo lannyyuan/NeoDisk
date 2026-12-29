@@ -2201,7 +2201,9 @@ impl App {
                 }
             }
         });
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if !finished {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if close {
             if let Some(d) = self.dupes.as_mut() {
                 d.poll();

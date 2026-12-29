@@ -407,6 +407,7 @@ pub fn start_ssh(host: String, path: String) -> ScanHandle {
             p.bytes.store(tr.get(r).size, Ordering::Relaxed);
             p.set_status("Done");
             p.done.store(true, Ordering::Relaxed);
+            crate::wake::ui();
         }
     });
     ScanHandle { tree, progress }
@@ -460,6 +461,7 @@ pub fn start_rclone(remote_path: String) -> ScanHandle {
                 t.write().unwrap().get_mut(0).flags |= F_DONE;
                 p.set_status("Done");
                 p.done.store(true, Ordering::Relaxed);
+                crate::wake::ui();
             }
         }
     });

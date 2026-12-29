@@ -265,6 +265,11 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
+/// Could one tell these colours apart while one turns into the other?
+pub fn differ(a: Color32, b: Color32) -> bool {
+    a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b())) > 4
+}
+
 pub fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * c.a() as f32) as u8)
 }
@@ -289,8 +294,9 @@ impl Theme {
 
     /// Aggregates ("smaller items", "smaller files"): a shade just darker than the background.
     pub fn aggregate_color(&self) -> Color32 {
+        // quiet, but not a hole: it can be hovered and picked like the rest
         let bg = lerp_color(self.bg_top, self.bg_bottom, 0.5);
-        lerp_color(bg, Color32::BLACK, if self.dark { 0.14 } else { 0.07 })
+        lerp_color(bg, self.neutral, 0.4)
     }
 
     /// Final colour of a segment given its angular midpoint and depth.

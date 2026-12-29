@@ -5,16 +5,23 @@
 
 mod agent;
 #[cfg(feature = "gui")]
+mod analysis;
+mod brand;
+#[cfg(feature = "gui")]
 mod cleanup;
 mod cli;
 mod delete;
 #[cfg(unix)]
 mod ipc;
+mod isolation;
 mod rclone;
 mod safety;
 mod scan;
 mod settings;
 mod tree;
+mod wake;
+#[cfg(feature = "gui")]
+mod repaint;
 
 #[cfg(feature = "gui")]
 mod disks;
@@ -73,7 +80,7 @@ fn main() {
     // `-psn_…` argument, hence skipping flags).
     let folder = args.iter().find(|a| !a.starts_with('-')).map(|a| cli::absolute(std::path::Path::new(a)));
     if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
-        eprintln!("squirreldisk: {}: not a folder\n\n{}", f.display(), cli::USAGE);
+        eprintln!("{}: {}: not a folder\n\n{}", brand::NAME, f.display(), cli::USAGE);
         std::process::exit(2);
     }
     #[cfg(feature = "gui")]
@@ -85,7 +92,7 @@ fn main() {
     #[cfg(not(feature = "gui"))]
     {
         let _ = folder;
-        eprintln!("This is the headless SquirrelDisk build: it has no window.\n\n{}", cli::USAGE);
+        eprintln!("This is the headless {} build: it has no window.\n\n{}", brand::NAME, cli::USAGE);
         std::process::exit(2);
     }
 }
@@ -107,7 +114,7 @@ fn console_shim(args: &[String]) -> Option<i32> {
     let mut cmd = Command::new(&exe);
     cmd.args(args);
     let fail = |e: std::io::Error| {
-        eprintln!("squirreldisk: can't run {}: {e}", exe.display());
+        eprintln!("{}: can't run {}: {e}", brand::NAME, exe.display());
         1
     };
     Some(if cli::handles(args) || args.first().is_some_and(|a| a == "--agent") {
@@ -119,7 +126,7 @@ fn console_shim(args: &[String]) -> Option<i32> {
     })
 }
 
-/// `squirreldisk [folder]` typed in a terminal: start the app on its own
+/// `NeoDisk [folder]` typed in a terminal: start the app on its own
 /// and give the terminal back, as other GUI apps do.
 #[cfg(all(unix, feature = "gui"))]
 fn detach_from_terminal(args: &[String]) {
@@ -158,7 +165,7 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     use eframe::egui;
     let icon = app_icon();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("SquirrelDisk")
+        .with_title(brand::NAME)
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([860.0, 560.0])
         .with_drag_and_drop(true)
@@ -176,12 +183,14 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     // centred at the default size; the app then sizes it to the screen
     let options = eframe::NativeOptions { viewport, multisampling: 0, centered: true, ..Default::default() };
     launchlog::start();
-    if let Err(e) = eframe::run_native("SquirrelDisk", options, Box::new(|cc| {
+    launchlog::line(if isolation::isolated() { "isolated (no updates, sponsors, system hooks, watching or remote look-ups)" } else { "not isolated" });
+    // eframe also puts this name on the application menu (macOS)
+    if let Err(e) = eframe::run_native(brand::NAME, options, Box::new(|cc| {
         let mut app = ui::app::App::new(cc);
         app.open_at_start = folder;
         Ok(Box::new(app))
     })) {
-        eprintln!("SquirrelDisk failed to start: {e}");
+        eprintln!("{} failed to start: {e}", brand::NAME);
         launchlog::line(&format!("failed to start: {e}"));
         std::process::exit(1);
     }

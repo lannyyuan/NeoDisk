@@ -1,0 +1,32 @@
+# NeoDisk as its own package. It packages a built binary; nothing is compiled here (see build.sh).
+#   NEODISK_BIN=target/release/NeoDisk makepkg -f
+pkgname=neodisk
+pkgver=1.2
+pkgrel=1
+pkgdesc='NeoDisk is based on SquirrelDisk (https://github.com/adileo/squirreldisk), AGPL-3.0. Source: https://github.com/lannyyuan/NeoDisk'
+arch=(x86_64)
+license=(AGPL-3.0-only)
+url='https://github.com/lannyyuan/NeoDisk'
+# zenity: the folder chooser where no desktop portal runs.
+depends=(glibc gcc-libs libglvnd libx11 libxcursor libxi libxrandr libxkbcommon-x11 alsa-lib fontconfig xdg-utils zenity)
+
+package() {
+    local root; root=$(git -C "$startdir" rev-parse --show-toplevel)
+    [[ -z $(git -C "$root" status --porcelain --untracked-files=no) ]] ||
+        { echo "uncommitted changes: the source archive would not match the program"; return 1; }
+    local bin; bin=$(realpath -e "${NEODISK_BIN:-$root/target/release/NeoDisk}")
+
+    install -Dm755 "$bin" "$pkgdir/usr/bin/neodisk"
+    ln -s neodisk "$pkgdir/usr/bin/NeoDisk"      # the name --help uses
+    install -Dm644 "$startdir/neodisk.desktop" "$pkgdir/usr/share/applications/neodisk.desktop"
+    "$bin" --render-icons "$srcdir/icons"
+    local s
+    for s in 16 32 48 64 128 256 512; do
+        install -Dm644 "$srcdir/icons/icon-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x$s/apps/neodisk.png"
+    done
+    local doc=$pkgdir/usr/share/licenses/neodisk
+    install -Dm644 -t "$doc" "$root/LICENSE" "$startdir/SOURCE.txt"
+    install -Dm644 "$root/assets/fonts/LICENSE-Inter.txt" "$doc/LICENSE-Inter.txt"
+    git -C "$root" archive --format=tar.gz --prefix=neodisk/ HEAD -- . ':!screenshots' ':!packaging/gif' \
+        >"$doc/neodisk-source.tar.gz"
+}

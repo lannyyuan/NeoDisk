@@ -47,6 +47,11 @@ fn click() -> Vec<Step> {
     vec![Down, Wait(0.09), Up]
 }
 
+/// Enters the folder under the pointer in the treemap.
+fn double_click() -> Vec<Step> {
+    vec![Down, Wait(0.05), Up, Wait(0.07), Down, Wait(0.05), Up]
+}
+
 fn script(name: &str) -> Vec<Step> {
     let mut s = Vec::new();
     match name {
@@ -57,7 +62,7 @@ fn script(name: &str) -> Vec<Step> {
             s.extend([Wait(0.3), Move(Aim::Frac(0.52, 0.93), 1.2), Wait(5.4), Move(Aim::Node("Users/alex/Movies"), 1.0), Wait(1.1)]);
             s.extend(click());
             s.extend([Wait(1.3), Move(Aim::Node("Users/alex/Movies/Final Cut Library.fcpbundle"), 0.8), Wait(1.2)]);
-            s.extend([Move(Aim::Frac(0.315, 0.475), 0.8), Wait(0.3)]);
+            s.extend([Move(Aim::Mark("center"), 0.8), Wait(0.3)]);
             s.extend(click());
             s.extend([Wait(1.4)]);
         }
@@ -78,9 +83,9 @@ fn script(name: &str) -> Vec<Step> {
         "treemap" => {
             s.extend([Scan("/"), Record(true), Wait(0.3), Move(Aim::Frac(0.52, 0.93), 1.0), Wait(5.6)]);
             s.extend([Move(Aim::Node("Users/alex/Movies"), 1.0), Wait(0.9)]);
-            s.extend(click());
+            s.extend(double_click());
             s.extend([Wait(1.5), Move(Aim::Node("Users/alex/Movies/Final Cut Library.fcpbundle"), 0.9), Wait(0.9)]);
-            s.extend(click());
+            s.extend(double_click());
             s.extend([Wait(1.6), GoUp, Wait(1.2), GoUp, Wait(1.6)]);
         }
         // The full path of an item after the pointer rests on it (layout checks)
@@ -235,7 +240,7 @@ fn ease(t: f64) -> f32 {
 }
 
 /// Writes a frame as PNG at native resolution (ffmpeg scales it later).
-fn write_frame(path: &str, img: &egui::ColorImage) -> Result<(), String> {
+pub fn write_frame(path: &str, img: &egui::ColorImage) -> Result<(), String> {
     let (w, h) = (img.size[0], img.size[1]);
     let mut data = Vec::with_capacity(w * h * 4);
     for p in &img.pixels {
@@ -255,30 +260,25 @@ impl App {
             Aim::Mark(name) => self.marks.get(*name).map(|r| r.center()).unwrap_or(screen.center()),
             Aim::Node(rel) => {
                 let Screen::Session(i) = self.screen else { return screen.center() };
-                let s = &self.sessions[i];
-                if self.settings.chart_style == "treemap" {
-                    let t = s.tree.read().unwrap();
-                    let (id, exact) = t.find_path(&format!("{}/{}", t.root_path.trim_end_matches('/'), rel));
-                    drop(t);
-                    return if exact { s.treemap.center_of(id as u64).unwrap_or(screen.center()) } else { screen.center() };
-                }
-                let Some(geo) = s.geo else { return screen.center() };
-                let t = s.tree.read().unwrap();
-                let full = format!("{}/{}", t.root_path.trim_end_matches('/'), rel);
-                let (id, exact) = t.find_path(&full);
-                if !exact {
-                    return screen.center();
-                }
-                match s.anim.anims.get(&(id as u64)) {
-                    Some(a) => {
-                        let (r0, r1) = geo.radii(a.d);
-                        let (a0, a1) = if a.d < 0.5 { (0.0, 0.0) } else { (a.a0, a.a1) };
-                        geo.point((r0 + r1) / 2.0, (a0 + a1) / 2.0)
-                    }
-                    None => screen.center(),
-                }
+                let (id, exact) = {
+                    let t = self.sessions[i].tree.read().unwrap();
+                    t.find_path(&format!("{}/{}", t.root_path.trim_end_matches('/'), rel))
+                };
+                Some(id).filter(|_| exact).and_then(|id| self.chart_point(i, id)).unwrap_or(screen.center())
             }
         }
+    }
+
+    /// The middle of `node` in the chart, if it is drawn.
+    pub fn chart_point(&self, si: usize, node: u32) -> Option<Pos2> {
+        let s = &self.sessions[si];
+        if self.settings.chart_style == "treemap" {
+            return s.treemap.center_of(node as u64);
+        }
+        let (geo, a) = (s.geo?, s.anim.anims.get(&(node as u64)).filter(|a| a.alive)?);
+        let (r0, r1) = geo.radii(a.d);
+        let (a0, a1) = if a.d < 0.5 { (0.0, 0.0) } else { (a.a0, a.a1) };
+        Some(geo.point((r0 + r1) / 2.0, (a0 + a1) / 2.0))
     }
 
     /// Advances the script; call once per frame before drawing.

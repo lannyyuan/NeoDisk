@@ -66,6 +66,7 @@ pub fn start(batches: Vec<Batch>, permanent: bool) -> Arc<Progress> {
         .spawn(move || {
             run(&batches, permanent, &pc);
             pc.finished.store(true, Ordering::Relaxed);
+            crate::wake::ui();
         })
         .expect("spawn remove thread");
     p

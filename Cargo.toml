@@ -6,11 +6,16 @@ description = "Fast, fun, cross-platform disk usage analyzer with an animated su
 license = "AGPL-3.0-only"
 repository = "https://github.com/adileo/squirreldisk"
 
+# the package keeps upstream's name and version; the program is NeoDisk (src/brand.rs)
+[[bin]]
+name = "NeoDisk"
+path = "src/main.rs"
+
 [features]
 default = ["gui"]
 # Everything needed for the desktop app. Build with --no-default-features
 # to get the tiny headless agent used on remote servers.
-gui = ["dep:eframe", "dep:egui_glow", "dep:notify", "dep:sysinfo", "dep:rodio", "dep:ureq", "dep:self-replace", "dep:rfd", "dep:tiny-skia", "dep:image", "dep:miniz_oxide", "dep:ring", "dep:skrifa"]
+gui = ["dep:x11-dl", "dep:eframe", "dep:egui_glow", "dep:notify", "dep:sysinfo", "dep:rodio", "dep:ureq", "dep:self-replace", "dep:rfd", "dep:tiny-skia", "dep:image", "dep:miniz_oxide", "dep:ring", "dep:skrifa"]
 
 [dependencies]
 eframe = { optional = true, version = "0.36", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
@@ -45,6 +50,11 @@ raw-window-handle = "0.6"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# is the window mapped? (src/ui/mapped.rs); both already built for winit
+raw-window-handle = "0.6"
+x11-dl = { optional = true, version = "2.21" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -56,6 +66,6 @@ opt-level = 2
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "NSApplication", "NSImage", "NSEvent", "NSScreen"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "NSApplication", "NSImage", "NSEvent", "NSScreen", "NSMenu", "NSMenuItem", "NSImageRep", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSData", "NSString", "NSArray", "NSDictionary", "NSBundle", "NSProcessInfo"] }
 raw-window-handle = "0.6"

@@ -3,6 +3,7 @@ pub mod local;
 pub mod pathtree;
 pub mod platform;
 pub mod remote;
+pub mod synthetic;
 
 use crate::tree::Tree;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,6 +56,7 @@ impl Progress {
     pub fn fail(&self, s: impl Into<String>) {
         *self.error.lock().unwrap() = Some(s.into());
         self.done.store(true, Ordering::Relaxed);
+        crate::wake::ui();
     }
 }
 

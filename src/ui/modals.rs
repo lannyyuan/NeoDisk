@@ -3,6 +3,7 @@
 use super::app::{App, Modal, Target};
 use super::theme::{lerp_color, with_alpha, Theme};
 use super::widgets::{self, bold, cr, display, font, BtnStyle, Icon};
+use crate::brand::{MAKER, NAME, UPSTREAM, VERSION};
 use crate::delete::Mode;
 use crate::i18n::{tr, tr_phase, tr_reason, trf};
 use crate::safety::Verdict;
@@ -29,6 +30,9 @@ pub(super) fn modal_frame(ctx: &egui::Context, opened: Instant, size: Vec2, them
     let screen = ctx.content_rect();
     let t = (opened.elapsed().as_secs_f32() / 0.18).min(1.0);
     let e = 1.0 - (1.0 - t).powi(3);
+    if t < 1.0 {
+        ctx.request_repaint(); // fading in
+    }
     let mut backdrop_clicked = false;
     egui::Area::new(Id::new("modal")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let resp = ui.allocate_rect(screen, Sense::click());
@@ -287,16 +291,16 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let (mut open, mut skip, mut close) = (false, false, false);
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(580.0, 430.0), &theme, |ui, card| {
-            title(ui, card, tr("Give SquirrelDisk Full Disk Access"), None, &theme);
+            title(ui, card, tr("Give NeoDisk Full Disk Access"), None, &theme);
             close = close_button(ui, card, &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
             let mut y = card.top() + 70.0;
-            let intro = tr("Without it, macOS asks again for each protected folder the scan reaches, like Desktop, Documents, Downloads or other apps' data. With it, SquirrelDisk sees the whole disk in one go.");
+            let intro = tr("Without it, macOS asks again for each protected folder the scan reaches, like Desktop, Documents, Downloads or other apps' data. With it, NeoDisk sees the whole disk in one go.");
             y += wrapped(ui, Pos2::new(x0, y), w, intro, font(13.0), theme.text_dim) + 20.0;
             let steps = [
                 tr("Click Open System Settings below."),
-                tr("In the Full Disk Access list, turn on SquirrelDisk. If it isn't there, click + and choose it from Applications."),
+                tr("In the Full Disk Access list, turn on NeoDisk. If it isn't there, click + and choose it from Applications."),
                 tr("If macOS asks, choose Quit & Reopen, then start the scan again."),
             ];
             for (k, step) in steps.iter().enumerate() {
@@ -432,7 +436,8 @@ impl App {
                     (tr("Personalized sponsors"), tr("Picked on this computer from disk categories; nothing about you is sent"), 4),
                     (tr("Anonymous sponsor stats"), tr("Daily view totals and click counts, with no ID of any kind"), 5),
                 ];
-                for (label, sub, k) in rows {
+                let isolated = crate::isolation::isolated();
+                for (label, sub, k) in rows.into_iter().filter(|r| crate::isolation::setting_shown(r.2, isolated)) {
                     let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 44.0));
                     let p = ui.painter();
                     p.text(Pos2::new(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, label, bold(13.5), theme.text);
@@ -451,15 +456,17 @@ impl App {
                     widgets::toggle(ui, tgl, Id::new(("set-toggle", k)), v, &theme);
                     y += 46.0;
                 }
-                // Transparency: exactly what the sponsor feature knows, all local.
-                let sig = self.sponsors.signals();
-                let mut known: Vec<&str> = sig.interests.iter().map(|i| i.label()).collect();
-                known.sort();
-                let interests = if !s.personalized_sponsors { tr("off").to_string() } else if known.is_empty() { tr("none yet").to_string() } else { known.join(", ") };
-                let local = trf("Known only on this device: {interests}  ·  views waiting to be reported: {views}", &[("interests", &interests), ("views", &self.sponsors.pending_views())]);
-                let local = widgets::truncate(ui.painter(), &local, &font(11.0), w);
-                ui.painter().text(Pos2::new(x0, y + 4.0), Align2::LEFT_CENTER, local, font(11.0), theme.text_faint);
-                y += 22.0;
+                if !isolated {
+                    // Transparency: exactly what the sponsor feature knows, all local.
+                    let sig = self.sponsors.signals();
+                    let mut known: Vec<&str> = sig.interests.iter().map(|i| i.label()).collect();
+                    known.sort();
+                    let interests = if !s.personalized_sponsors { tr("off").to_string() } else if known.is_empty() { tr("none yet").to_string() } else { known.join(", ") };
+                    let local = trf("Known only on this device: {interests}  ·  views waiting to be reported: {views}", &[("interests", &interests), ("views", &self.sponsors.pending_views())]);
+                    let local = widgets::truncate(ui.painter(), &local, &font(11.0), w);
+                    ui.painter().text(Pos2::new(x0, y + 4.0), Align2::LEFT_CENTER, local, font(11.0), theme.text_faint);
+                    y += 22.0;
+                }
                 let p = ui.painter();
                 p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart depth"), bold(13.5), theme.text);
                 p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), font(11.5), theme.text_dim);
@@ -469,11 +476,11 @@ impl App {
 
                 // system integration: the folder menu and the terminal command
                 let folder_menu = if cfg!(target_os = "macos") {
-                    tr("Adds “Scan with SquirrelDisk” to Quick Actions when you right-click a folder in Finder")
+                    tr("Adds “Scan with NeoDisk” to Quick Actions when you right-click a folder in Finder")
                 } else if cfg!(windows) {
-                    tr("Adds “Scan with SquirrelDisk” when you right-click a folder (under “Show more options” on Windows 11)")
+                    tr("Adds “Scan with NeoDisk” when you right-click a folder (under “Show more options” on Windows 11)")
                 } else {
-                    tr("Adds “Scan with SquirrelDisk” to your file manager, or to its “Open with” menu")
+                    tr("Adds “Scan with NeoDisk” to your file manager, or to its “Open with” menu")
                 };
                 let p = ui.painter();
                 p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Folder menu"), bold(13.5), theme.text);
@@ -487,9 +494,9 @@ impl App {
                 let status = super::integration::cli_status();
                 let installing = self.cli_job.is_some();
                 let sub = match &status {
-                    Cli::Installed(link) if !cfg!(target_os = "linux") || super::integration::cli_on_path(link) => trf("Type {command} in a terminal", &[("command", &"squirreldisk scan <folder>")]),
+                    Cli::Installed(link) if !cfg!(target_os = "linux") || super::integration::cli_on_path(link) => trf("Type {command} in a terminal", &[("command", &"NeoDisk scan <folder>")]),
                     Cli::Installed(link) => trf("Linked at {path}, but that folder isn't on your PATH", &[("path", &link.display())]),
-                    Cli::Missing(_) => trf("Scan folders from a terminal, without the window: {command}", &[("command", &"squirreldisk scan <folder>")]),
+                    Cli::Missing(_) => trf("Scan folders from a terminal, without the window: {command}", &[("command", &"NeoDisk scan <folder>")]),
                     Cli::Taken(link) => trf("{path} already belongs to another program", &[("path", &link.display())]),
                     Cli::Unavailable(why) => why.clone(),
                 };
@@ -513,12 +520,20 @@ impl App {
                 }
                 y += 50.0;
 
-                // the legal notice the AGPL asks every interactive interface to show
+                // what this is, and the legal notice the AGPL asks every
+                // interactive interface to show
                 y += 6.0;
                 ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x0 + w, y)], Stroke::new(1.0, with_alpha(theme.stroke, 0.5)));
                 y += 14.0;
-                let notice = format!("SquirrelDisk © 2023–{} Adileo Barone. {}", current_year(), tr("Free software under the GNU AGPL 3.0, distributed without warranty. Back up important files before deleting them."));
+                ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("ABOUT"), bold(11.0), theme.text_faint);
+                y += 20.0;
+                ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, format!("{NAME} {VERSION}  ·  {MAKER}"), bold(13.5), theme.text);
+                y += 22.0;
+                y += wrapped(ui, Pos2::new(x0, y), w, tr("See what's using your disk space, and clean it up safely."), font(11.5), theme.text_dim) + 6.0;
+                let based = trf("A modified version of {upstream} (2026).", &[("upstream", &UPSTREAM)]);
+                let notice = format!("{based} SquirrelDisk © 2023–{} Adileo Barone. {}", current_year(), tr("Free software under the GNU AGPL 3.0, distributed without warranty. Back up important files before deleting them."));
                 y += wrapped(ui, Pos2::new(x0, y), w, &notice, font(11.5), theme.text_faint) + 6.0;
+                y += wrapped(ui, Pos2::new(x0, y), w, crate::brand::ATTRIBUTION, font(11.5), theme.text_faint) + 6.0;
                 let link = tr("Read the license");
                 let lw = ui.painter().layout_no_wrap(link.to_string(), font(11.5), theme.text).size().x;
                 let lr = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(lw, 16.0));
@@ -572,16 +587,20 @@ impl App {
                 UpState::Ready(v) => trf("{version} is ready — restart to update", &[("version", v)]),
                 UpState::Failed(e) => trf("Update check failed: {error}", &[("error", e)]),
             };
-            let mut line = format!("SquirrelDisk {}  ·  {}", env!("CARGO_PKG_VERSION"), status);
+            let mut line = format!("{NAME} {VERSION}");
+            if !status.is_empty() {
+                line = format!("{line}  ·  {status}");
+            }
             if let Some(e) = &gl_error {
                 line = format!("{line}  ·  {}", trf("CPU renderer ({reason})", &[("reason", e)]));
             }
-            // the button grows with its (translated) label
-            let bw = (p.layout_no_wrap(tr("Check for updates").to_string(), bold(13.0), theme.text).size().x + 52.0).clamp(160.0, w * 0.55);
+            // no update button where there are no updates; else it grows with its (translated) label
+            let updates = !crate::isolation::isolated();
+            let bw = if updates { (p.layout_no_wrap(tr("Check for updates").to_string(), bold(13.0), theme.text).size().x + 52.0).clamp(160.0, w * 0.55) } else { 0.0 };
             let line = widgets::truncate(p, &line, &font(12.0), w - bw - 12.0);
             p.text(Pos2::new(x0, y + 26.0), Align2::LEFT_CENTER, line, font(12.0), theme.text_dim);
             let b = Rect::from_min_size(Pos2::new(x0 + w - bw, y + 10.0), Vec2::new(bw, 32.0));
-            check_now = widgets::button(ui, b, Id::new("check-upd"), tr("Check for updates"), Some(Icon::Refresh), BtnStyle::Subtle, &theme).clicked();
+            check_now = updates && widgets::button(ui, b, Id::new("check-upd"), tr("Check for updates"), Some(Icon::Refresh), BtnStyle::Subtle, &theme).clicked();
             if picker {
                 // grid of languages drawn over the settings card
                 let cols = 3;
@@ -737,7 +756,7 @@ impl App {
                 ui,
                 Pos2::new(x0, y),
                 w,
-                tr("SquirrelDisk installs a tiny agent in ~/.cache/squirreldisk on the server when possible, otherwise it uses find or du. If your key has a passphrase, you'll be asked for it."),
+                tr("NeoDisk installs a tiny agent in ~/.cache/squirreldisk on the server when possible, otherwise it uses find or du. If your key has a passphrase, you'll be asked for it."),
                 font(11.5),
                 theme.text_faint,
             );

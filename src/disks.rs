@@ -1,6 +1,39 @@
 //! Lists the mounted volumes worth scanning.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use sysinfo::Disks;
+
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// Grows each time [`watch`] sees a disk come, go, or gain or lose space.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+/// What the window shows of the disks, free space to the MiB.
+fn shown(v: &[Volume]) -> Vec<(&str, &str, u64, u64)> {
+    v.iter().map(|v| (v.mount.as_str(), v.name.as_str(), v.total, v.available >> 20)).collect()
+}
+
+/// Looks at the disks every `every` and wakes the window if they changed.
+pub fn watch(every: Duration) {
+    std::thread::Builder::new()
+        .name("disks".into())
+        .spawn(move || {
+            let mut last = list();
+            loop {
+                std::thread::sleep(every);
+                let now = list();
+                if shown(&now) != shown(&last) {
+                    CHANGES.fetch_add(1, Ordering::Relaxed);
+                    crate::wake::ui();
+                    last = now;
+                }
+            }
+        })
+        .expect("spawn disk watcher");
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Volume {
@@ -83,4 +116,17 @@ pub fn list() -> Vec<Volume> {
     }
     out.sort_by_key(|v| (!v.is_boot, v.removable, v.mount.clone()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shown, Volume};
+
+    #[test]
+    fn only_visible_differences_count() {
+        let v = |available| vec![Volume { name: "d".into(), mount: "/".into(), total: 1 << 30, available, removable: false, fs: "ext4".into(), is_boot: true }];
+        assert_eq!(shown(&v(5 << 20)), shown(&v((5 << 20) + 4096)));
+        assert_ne!(shown(&v(5 << 20)), shown(&v(7 << 20)));
+        assert_ne!(shown(&v(5 << 20)), shown(&[]));
+    }
 }

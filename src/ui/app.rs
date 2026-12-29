@@ -1,3 +1,4 @@
+use super::explore::{child_towards, Explore, Place};
 use super::fx::{Drag, Particles, Toasts};
 use super::shader::SunburstGl;
 use super::sunburst::{Animator, View};
@@ -50,18 +51,22 @@ pub struct Session {
     pub tree: SharedTree,
     pub progress: Arc<Progress>,
     pub view: View,
-    pub back: Vec<View>,
-    pub fwd: Vec<View>,
+    pub back: Vec<Place>,
+    pub fwd: Vec<Place>,
+    /// Selection, conditions and list state.
+    pub ex: Explore,
+    /// Scanned again: the folder that was on screen and what was selected,
+    /// shown again once the scan is done.
+    pub restore: Option<(String, Option<String>)>,
     pub anim: Animator,
     pub treemap: super::treemap::TreemapState,
-    pub layout_sig: (u64, View, usize, i32, String),
+    pub layout_sig: (u64, View, usize, i32, String, u64),
     pub last_layout: Instant,
     pub collector: Vec<u32>,
-    /// Node whose content is shown in the side panel.
-    pub panel_view: View,
+    /// The chart item highlighted: under the pointer, or for the row under it.
     pub hovered_key: Option<u64>,
+    /// The row under the pointer.
     pub list_hover: Option<u32>,
-    pub selected: Option<u32>,
     pub watch: Option<FsWatch>,
     pub pending: HashSet<PathBuf>,
     pub last_event: Instant,
@@ -69,8 +74,8 @@ pub struct Session {
     pub delete: Option<Arc<DeleteProgress>>,
     pub intro: bool,
     pub was_done: bool,
-    pub verts: Vec<f32>,
-    pub idx: Vec<u32>,
+    /// The chart's triangles as last drawn: the next frame uses their memory.
+    pub last_frame: Option<Arc<super::shader::Frame>>,
     pub watch_focus: Option<View>,
     pub expanding: Arc<AtomicBool>,
     /// Progress of the last folder scanned again (see [`App::rescan`]).
@@ -80,6 +85,8 @@ pub struct Session {
     /// Free bytes on the scanned volume (disk scans only), refreshed periodically.
     pub free_space: u64,
     pub free_at: Instant,
+    /// [`disks::changes`] when the free space was last read.
+    pub free_seen: u64,
     /// Nodes whose names have been checked for the fonts they need, and the
     /// scripts found in them (see [`crate::i18n::scripts_of`]).
     pub names_checked: usize,
@@ -90,6 +97,9 @@ pub struct Session {
 
 impl Session {
     pub fn new(target: Target) -> Session {
+        if let (Target::Folder(_), Some(n)) = (&target, scan::synthetic::nodes()) {
+            return Session::with(target, scan::synthetic::start(n));
+        }
         let handle = match &target {
             _ if scan::demo::enabled() => match &target {
                 Target::Volume(v) => scan::demo::start(v.name.clone(), v.mount.clone()),
@@ -100,6 +110,10 @@ impl Session {
             Target::Ssh { host, path } => scan::remote::start_ssh(host.clone(), path.clone()),
             Target::Rclone(r) => scan::remote::start_rclone(r.clone()),
         };
+        Session::with(target, handle)
+    }
+
+    pub fn with(target: Target, handle: scan::ScanHandle) -> Session {
         let root = View::node(0);
         Session {
             title: target.title(),
@@ -109,15 +123,15 @@ impl Session {
             view: root,
             back: Vec::new(),
             fwd: Vec::new(),
+            ex: Explore::default(),
+            restore: None,
             anim: Animator::default(),
             treemap: Default::default(),
-            layout_sig: (0, root, 0, 0, String::new()),
+            layout_sig: (0, root, 0, 0, String::new(), 0),
             last_layout: Instant::now() - Duration::from_secs(1),
             collector: Vec::new(),
-            panel_view: root,
             hovered_key: None,
             list_hover: None,
-            selected: None,
             watch: None,
             pending: HashSet::new(),
             last_event: Instant::now(),
@@ -125,14 +139,14 @@ impl Session {
             delete: None,
             intro: true,
             was_done: false,
-            verts: Vec::new(),
-            idx: Vec::new(),
+            last_frame: None,
             watch_focus: None,
             expanding: Arc::new(AtomicBool::new(false)),
             rescan: None,
             geo: None,
             free_space: 0,
             free_at: Instant::now() - Duration::from_secs(60),
+            free_seen: 0,
             names_checked: 0,
             name_scripts: 0,
             junk: Default::default(),
@@ -167,35 +181,59 @@ impl Session {
         t.is_alive(node) && t.can_enter(node)
     }
 
+    fn here(&self) -> Place {
+        Place { view: self.view, sel: self.ex.sel, spec: self.ex.spec.clone() }
+    }
+
+    /// Remembers this place, for the way back.
+    pub fn leave_mark(&mut self) {
+        self.back.push(self.here());
+        self.fwd.clear();
+    }
+
+    /// Shows `v` with `sel` selected; leaves the history alone.
+    pub fn set_view(&mut self, v: View, sel: Option<u32>) {
+        self.view = v;
+        self.ex.sel = sel;
+        self.ex.scroll = 0.0;
+        self.ex.reveal = true;
+        self.ex.chart_hover = None;
+    }
+
     pub fn navigate(&mut self, v: View) {
         if v != self.view {
-            self.back.push(self.view);
-            self.fwd.clear();
-            self.view = v;
-            self.panel_view = v;
+            self.leave_mark();
+            let t = self.tree.read().unwrap();
+            // N-02: going up selects where one came from
+            let sel = child_towards(&t, v.node, self.view.node).filter(|_| v.skip == 0);
+            // F-08: all of a folder that matches by name matches: the
+            // conditions have nothing left to say in it
+            let whole = self.ex.result().is_some_and(|f| !f.spec.text.trim().is_empty() && f.spec.cats == 0 && f.matched(v.node) == t.get(v.node).size && f.matched(v.node) > 0);
+            drop(t);
+            if whole && sel.is_none() {
+                self.ex.spec = Default::default();
+            }
+            self.set_view(v, sel);
         }
+    }
+
+    fn arrive(&mut self, p: Place) {
+        self.ex.spec = p.spec;
+        self.set_view(p.view, p.sel);
     }
 
     pub fn go_back(&mut self) -> bool {
-        if let Some(v) = self.back.pop() {
-            self.fwd.push(self.view);
-            self.view = v;
-            self.panel_view = v;
-            true
-        } else {
-            false
-        }
+        let Some(p) = self.back.pop() else { return false };
+        self.fwd.push(self.here());
+        self.arrive(p);
+        true
     }
 
     pub fn go_forward(&mut self) -> bool {
-        if let Some(v) = self.fwd.pop() {
-            self.back.push(self.view);
-            self.view = v;
-            self.panel_view = v;
-            true
-        } else {
-            false
-        }
+        let Some(p) = self.fwd.pop() else { return false };
+        self.back.push(self.here());
+        self.arrive(p);
+        true
     }
 
     pub fn go_up(&mut self) -> bool {
@@ -207,6 +245,22 @@ impl Session {
         }
         self.navigate(View::node(parent));
         true
+    }
+
+    /// Back to the folder that was on screen before the whole scan was run again.
+    pub fn restore_place(&mut self) {
+        let Some((view, sel)) = self.restore.take() else { return };
+        if self.view != View::node(0) || !self.back.is_empty() {
+            return; // someone is already looking elsewhere
+        }
+        let t = self.tree.read().unwrap();
+        let find = |p: &str| Some(t.find_path(p)).filter(|r| r.1).map(|r| r.0);
+        let node = find(&view).filter(|n| t.can_enter(*n));
+        let sel = sel.and_then(|p| find(&p));
+        drop(t);
+        if let Some(n) = node {
+            self.set_view(View::node(n), sel);
+        }
     }
 
     /// Adds a node to the collector, keeping the set minimal.
@@ -331,6 +385,10 @@ pub struct App {
     pub drag: Option<Drag>,
     pub particles: Particles,
     pub time: f64,
+    last_input: Option<Instant>,
+    mapped: super::mapped::Mapped,
+    shown: crate::repaint::Shown,
+    volumes_seen: u64,
     pub dt: f32,
     pub last_frame: Instant,
     pub rclone: Arc<Mutex<RcloneState>>,
@@ -388,6 +446,13 @@ pub struct App {
     /// The duplicate finder, once opened.
     pub dupes: Option<super::dupes::DupesUi>,
     pub cleanup: Option<super::cleanup::CleanupUi>,
+    /// A scripted run (see [`super::drive`]).
+    pub drive: Option<super::drive::Drive>,
+    /// What was clicked last, and when ([`App::clicked_twice`]).
+    pub last_click: Option<(u64, f64)>,
+    /// Where and when a click on the sunburst last led into something
+    /// ([`App::still_entering`]).
+    pub entered: Option<(Pos2, f64)>,
 }
 
 const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
@@ -501,6 +566,8 @@ impl App {
         }
         let lang = crate::i18n::resolve(&std::env::var("SQUIRRELDISK_LANG").unwrap_or_else(|_| settings.language.clone()));
         crate::i18n::set_language(lang);
+        #[cfg(target_os = "macos")]
+        super::macos::name_app_menu();
         install_fonts(&cc.egui_ctx, lang, false);
         let theme = theme::by_name(&settings.theme);
         let (gl, gl_error) = match cc.gl.as_ref().map(|gl| SunburstGl::new(gl)) {
@@ -517,18 +584,25 @@ impl App {
             crate::launchlog::line(&format!("OpenGL: {vendor} · {renderer} · {version}"));
         }
         if let Some(e) = &gl_error {
-            eprintln!("SquirrelDisk: falling back to CPU rendering: {e}");
+            eprintln!("{}: falling back to CPU rendering: {e}", crate::brand::NAME);
             crate::launchlog::line(&format!("CPU rendering for the chart: {e}"));
         }
-        let rclone = Arc::new(Mutex::new(RcloneState::Looking));
-        refresh_rclone(&rclone, &cc.egui_ctx);
+        let isolated = crate::isolation::isolated();
+        let rclone = Arc::new(Mutex::new(if isolated { RcloneState::Missing } else { RcloneState::Looking }));
+        if !isolated {
+            refresh_rclone(&rclone, &cc.egui_ctx);
+        }
+        // background work wakes the window: nothing else draws it while still
+        let ctx = cc.egui_ctx.clone();
+        crate::wake::hook(move || ctx.request_repaint());
+        disks::watch(Duration::from_secs(5));
         let updater = Updater::new();
         if settings.auto_update && !scan::demo::enabled() {
             updater.check(cc.egui_ctx.clone());
         }
         // system hooks: keep the folder menu pointing at this copy of the
         // app, and set up the `squirreldisk` command once
-        if !scan::demo::enabled() {
+        if !scan::demo::enabled() && !isolated {
             if settings.folder_menu {
                 let _ = super::integration::set_folder_menu(true);
             }
@@ -543,7 +617,7 @@ impl App {
         #[cfg(unix)]
         let scans = Arc::new(Mutex::new(crate::ipc::Scans::default()));
         #[cfg(unix)]
-        if let Some(socket) = crate::ipc::socket_path().filter(|_| !scan::demo::enabled()) {
+        if let Some(socket) = crate::ipc::socket_path().filter(|_| !scan::demo::enabled() && !isolated) {
             let s = scans.clone();
             let _ = crate::ipc::serve(socket, move |request| crate::cli::answer(&s, request));
         }
@@ -563,11 +637,15 @@ impl App {
             drag: None,
             particles: Particles::default(),
             time: 0.0,
+            last_input: None,
+            mapped: Default::default(),
+            shown: Default::default(),
+            volumes_seen: 0,
             dt: 0.016,
             last_frame: Instant::now(),
             rclone,
             rclone_install: None,
-            ssh_hosts: scan::remote::ssh_config_hosts(),
+            ssh_hosts: if isolated { Vec::new() } else { scan::remote::ssh_config_hosts() },
             ctx_menu: None,
             path_tip: None,
             bin_rect: Rect::NOTHING,
@@ -600,6 +678,9 @@ impl App {
             scans,
             dupes: None,
             cleanup: None,
+            drive: super::drive::Drive::from_env(),
+            last_click: None,
+            entered: None,
             settings,
         }
     }
@@ -690,9 +771,14 @@ impl App {
         }
     }
 
-    /// Registers a clickable rect (only needed by the demo director).
+    /// Are clickable rects registered? (see [`App::mark`])
+    pub fn marking(&self) -> bool {
+        self.director.is_some() || self.drive.is_some()
+    }
+
+    /// Registers a clickable rect (only needed by scripted runs).
     pub fn mark(&mut self, name: impl Into<String>, rect: Rect) {
-        if self.director.is_some() {
+        if self.marking() {
             self.marks.insert(name.into(), rect);
         }
     }
@@ -702,6 +788,8 @@ impl App {
         self.settings.language = setting.to_string();
         let code = crate::i18n::resolve(setting);
         crate::i18n::set_language(code);
+        #[cfg(target_os = "macos")]
+        super::macos::name_app_menu();
         install_fonts(ctx, code, false);
         self.settings.save();
     }
@@ -769,7 +857,7 @@ impl App {
     /// Keeps the app current: checks every 6 hours and, if allowed, downloads
     /// new versions in the background so a restart is all that's needed.
     fn auto_update(&mut self, ctx: &egui::Context) {
-        if scan::demo::enabled() {
+        if scan::demo::enabled() || crate::isolation::isolated() {
             return;
         }
         use crate::update::State;
@@ -860,7 +948,14 @@ impl App {
                 }
                 return;
             }
+            let old = &self.sessions[i];
+            let place = {
+                let t = old.tree.read().unwrap();
+                let sel = old.ex.sel.filter(|n| t.is_alive(*n)).map(|n| t.path(n));
+                t.is_alive(old.view.node).then(|| (t.path(old.view.node), sel))
+            };
             self.sessions[i] = Session::new(target);
+            self.sessions[i].restore = place;
             if !stay {
                 self.screen = Screen::Session(i);
             }
@@ -908,11 +1003,12 @@ impl App {
         let mut toasts: Vec<(String, Color32)> = Vec::new();
         let mut auth_needed: Option<(String, String)> = None;
         let mut interest_jobs: Vec<SharedTree> = Vec::new();
-        let watch_enabled = self.settings.watch_fs;
+        let watch_enabled = self.settings.watch_fs && !crate::isolation::isolated();
         for s in self.sessions.iter_mut() {
             // scan finished?
             if !s.was_done && s.progress.is_done() {
                 s.was_done = true;
+                s.restore_place();
                 if let Some(e) = s.progress.error.lock().unwrap().clone() {
                     if let (Target::Ssh { host, path }, true) = (&s.target, scan::remote::is_auth_error(&e)) {
                         auth_needed = Some((host.clone(), path.clone()));
@@ -954,6 +1050,7 @@ impl App {
                 std::thread::spawn(move || {
                     apply_fs_changes(&tree, paths);
                     flag.store(false, Ordering::Relaxed);
+                    crate::wake::ui();
                 });
             }
             // what can be cleaned: searched again once the tree is still
@@ -1079,7 +1176,10 @@ impl eframe::App for App {
         self.direct(&ctx);
         self.marks.clear();
         self.debug_hooks(&ctx);
+        self.synthetic_start();
+        let poll = super::perf::span("poll");
         self.poll_sessions(&ctx);
+        drop(poll);
         #[cfg(unix)]
         self.publish_scans();
         self.fonts_for_names(&ctx);
@@ -1088,7 +1188,8 @@ impl eframe::App for App {
         if let Some(snd) = self.sounds.as_mut() {
             snd.tick();
         }
-        if self.volumes_at.elapsed() > Duration::from_secs(5) && self.screen == Screen::Home {
+        if self.screen == Screen::Home && (self.volumes_at.elapsed() > Duration::from_secs(5) || self.volumes_seen != disks::changes()) {
+            self.volumes_seen = disks::changes();
             self.volumes = disks::list();
             self.volumes_at = Instant::now();
             self.update_sponsor_disk();
@@ -1098,6 +1199,17 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(p) = dropped.into_iter().find(|p| p.is_dir()) {
             self.start_session(Target::Folder(p));
+        }
+
+        // nobody can see it: nothing is drawn, so nothing asks for another frame
+        // (the X server sends one when the window comes back)
+        let covered = ctx.input(|i| i.viewport().occluded.unwrap_or(false) || i.viewport().minimized.unwrap_or(false));
+        let shown = self.shown.update(self.mapped.get(frame), covered);
+        if !shown && self.director.is_none() && self.drive.is_none() {
+            return;
+        }
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.last_input = Some(now);
         }
 
         let screen = ctx.content_rect();
@@ -1131,13 +1243,13 @@ impl eframe::App for App {
             self.open_modal(Modal::Settings);
         }
         // ⌘R (Ctrl+R elsewhere) scans the folder on screen again
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R)) && self.modal.is_none() && !ctx.egui_wants_keyboard_input() {
+        if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::R)) && self.modal.is_none() && !ctx.egui_wants_keyboard_input() {
             if let Screen::Session(i) = self.screen {
                 self.ctx_menu = None;
                 self.rescan(i, self.sessions[i].view.node);
             }
         }
-        let (esc, back) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Backspace)));
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if esc {
             if self.ctx_menu.is_some() {
                 self.ctx_menu = None;
@@ -1149,49 +1261,51 @@ impl eframe::App for App {
                 self.dupes_escape();
             } else if self.screen == Screen::Cleanup {
                 self.cleanup_escape();
+            } else if self.bin_open {
+                self.bin_open = false;
             } else if let Screen::Session(i) = self.screen {
-                if !self.sessions[i].go_up() {
+                if self.explore_escape(i) {
+                    self.sessions[i].ex.typing = false;
+                } else if !self.sessions[i].go_up() {
                     self.screen = Screen::Home;
                 } else {
                     self.sfx(Sfx::BlipDown);
                 }
             }
         }
-        if back && self.modal.is_none() && !ctx.egui_wants_keyboard_input() {
-            if let Screen::Session(i) = self.screen {
-                if self.sessions[i].go_up() {
-                    self.sfx(Sfx::BlipDown);
-                }
-            }
-        }
 
-        // repaint policy: animate when something moves, poll slowly while scanning
-        let scanning = self.sessions.iter().any(|s| s.is_scanning() || s.delete.is_some() || s.is_rescanning());
+        // timed frames only while something moves (src/repaint.rs); background
+        // work wakes the window itself (src/wake.rs)
+        let working = self.sessions.iter().any(|s| s.is_scanning() || s.is_rescanning() || s.delete.as_ref().is_some_and(|d| !d.finished.load(Ordering::Relaxed)))
+            || self.dupes.as_ref().is_some_and(|d| d.is_scanning());
         let animating = self.drag.is_some()
             || !self.particles.is_empty()
             || !self.toasts.is_empty()
             || match self.screen {
-                Screen::Session(i) => self.sessions.get(i).is_some_and(|s| if self.settings.chart_style == "treemap" { !s.treemap.settled } else { !s.anim.settled }),
+                Screen::Session(i) => self.bin_bounce > 0.0 || self.sessions.get(i).is_some_and(|s| if self.settings.chart_style == "treemap" { !s.treemap.settled } else { !s.anim.settled }),
                 Screen::Home | Screen::Cleanup => false,
                 Screen::Dupes => self.dupes.as_ref().is_some_and(|d| d.is_scanning()),
             };
-        // the shader backdrop is ambient: 30 fps is plenty, and nothing while
+        // what the shader moves are the stripes of collected items; not while
         // the window is in the background (#81: uncapped it kept the GPU busy)
-        let fx = self.settings.shader_fx
-            && matches!(self.screen, Screen::Session(_))
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false));
-        if animating {
-            ctx.request_repaint();
-        } else if fx {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        } else if scanning {
-            ctx.request_repaint_after(Duration::from_millis(80));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        let stripes = match self.screen {
+            Screen::Session(i) => self.modal.is_some() || self.settings.chart_style != "treemap" && self.sessions.get(i).is_some_and(|s| !s.collector.is_empty()),
+            _ => false,
+        };
+        let stripes = self.settings.shader_fx && stripes && ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let moving = crate::repaint::Moving { animating, stripes, working, slow_tick: !crate::isolation::isolated() };
+        if let Some(after) = crate::repaint::next_frame(&moving, self.last_input, now) {
+            if after.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(after);
+            }
         }
+        self.drive_frame(&ctx);
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.drive_input(ctx, raw);
         if let Some(d) = self.director.as_mut() {
             d.inject(raw);
         }

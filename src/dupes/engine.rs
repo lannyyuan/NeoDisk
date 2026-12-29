@@ -486,6 +486,7 @@ fn coordinate(inner: Arc<Inner>, specs: Vec<Spec>, opts: Options) {
     inner.walking.store(false, Ordering::Relaxed);
     *inner.finished.lock().unwrap() = Some(inner.started.elapsed());
     inner.done.store(true, Ordering::Relaxed);
+    crate::wake::ui();
 }
 
 impl State {

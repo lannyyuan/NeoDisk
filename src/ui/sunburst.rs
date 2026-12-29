@@ -6,8 +6,9 @@
 //! old angles/depth to the new ones: zooming in literally expands the clicked
 //! slice into the center disc.
 
-use super::theme::{lerp_color, Theme};
-use crate::tree::{Kind, Tree, NONE};
+use super::lens::Lens;
+use super::theme::{differ, lerp_color, Theme};
+use crate::tree::{Kind, NONE};
 use eframe::egui::{Color32, Pos2, Vec2};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -20,6 +21,8 @@ pub const FREE_KEY: u64 = u64::MAX - 1;
 /// shorter arcs, so they fold earlier than outer rings.
 const MIN_PX: f32 = 4.0;
 const MAX_SEGMENTS: usize = 14_000;
+/// How far items that do not meet the conditions fade into the background.
+pub const DIM: f32 = 0.82;
 
 /// What the center of the chart represents.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +65,8 @@ pub struct Seg {
     pub depth: u8,
     pub color: Color32,
     pub size: u64,
+    /// Holds something that meets the conditions (always, without any).
+    pub lit: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,37 +102,21 @@ impl Geometry {
     }
 }
 
-pub fn view_children(tree: &Tree, view: View) -> (Vec<u32>, u64) {
-    let mut kids = tree.sorted_children(view.node);
-    if view.skip > 0 {
-        kids = kids.split_off(view.skip.min(kids.len()));
-        let total = kids.iter().map(|k| tree.get(*k).size).sum();
-        (kids, total)
-    } else {
-        let n = tree.get(view.node);
-        let sum: u64 = kids.iter().map(|k| tree.get(*k).size).sum();
-        (kids, n.size.max(sum))
-    }
-}
-
-pub fn view_size(tree: &Tree, view: View) -> u64 {
-    view_children(tree, view).1
-}
-
 /// Computes the target layout for a view. `free` > 0 adds a free-space slice
 /// at the end of the first ring (used at the root of a volume).
-pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &Theme, free: u64) -> Vec<Seg> {
+pub fn layout(lens: Lens, view: View, geo: &Geometry, rings: usize, theme: &Theme, free: u64) -> Vec<Seg> {
+    let tree = lens.t;
     let mut out = Vec::with_capacity(1024);
     if !tree.is_alive(view.node) {
         return out;
     }
-    let (kids, total) = view_children(tree, view);
+    let (kids, total) = lens.view_children(view);
     let center_kind = if view.skip > 0 {
         SegKind::Group { parent: view.node, skip: view.skip, count: kids.len() }
     } else {
         SegKind::Node(tree.get(view.node).kind)
     };
-    out.push(Seg { key: view.key(), node: view.node, kind: center_kind, a0: 0.0, a1: TAU, depth: 0, color: theme.surface, size: total });
+    out.push(Seg { key: view.key(), node: view.node, kind: center_kind, a0: 0.0, a1: TAU, depth: 0, color: theme.surface, size: total, lit: true });
     if total == 0 {
         return out;
     }
@@ -135,7 +124,7 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
     if free > 0 {
         let a0 = TAU * (total as f64 / whole as f64) as f32;
         let color = lerp_color(theme.bg_top, theme.text_faint, 0.32);
-        out.push(Seg { key: FREE_KEY, node: view.node, kind: SegKind::Free, a0, a1: TAU, depth: 1, color, size: free });
+        out.push(Seg { key: FREE_KEY, node: view.node, kind: SegKind::Free, a0, a1: TAU, depth: 1, color, size: free, lit: true });
     }
     let mut stack: Vec<(Vec<u32>, usize, u64, f32, f32, u8)> = vec![(kids, 0, whole, 0.0, TAU, 1)];
     // Iterative DFS: (children, skip offset, parent size, a0, span, depth)
@@ -149,10 +138,11 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
         let parent_node = items.first().map(|c| tree.get(*c).parent).unwrap_or(NONE);
         for (i, &c) in items.iter().enumerate() {
             let n = tree.get(c);
-            let ang = span * (n.size as f64 / parent_size as f64) as f32;
+            let size = lens.size(c);
+            let ang = span * (size as f64 / parent_size as f64) as f32;
             if ang < min_angle && i + 1 < items.len() {
                 // group the tail
-                let rest: u64 = items[i..].iter().map(|k| tree.get(*k).size).sum();
+                let rest: u64 = items[i..].iter().map(|k| lens.size(*k)).sum();
                 let ang_rest = span * (rest as f64 / parent_size as f64) as f32;
                 if ang_rest >= min_angle * 0.6 {
                     let skip = base_skip + i;
@@ -167,6 +157,7 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
                         depth,
                         color: theme.aggregate_color(),
                         size: rest,
+                        lit: items[i..].iter().any(|k| lens.lit(*k)),
                     });
                 }
                 break;
@@ -175,16 +166,10 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
                 break;
             }
             let mid = (a + ang * 0.5) / TAU;
-            let color = match n.kind {
-                Kind::Dir => theme.segment_color(mid, depth as usize, false),
-                Kind::File => theme.segment_color(mid, depth as usize, true),
-                Kind::SmallFiles => theme.aggregate_color(),
-                Kind::Hidden => lerp_color(theme.neutral, theme.bg_bottom, 0.35),
-                Kind::Mount | Kind::Link => theme.text_faint,
-            };
-            out.push(Seg { key: c as u64, node: c, kind: SegKind::Node(n.kind), a0: a, a1: a + ang, depth, color, size: n.size });
+            let color = lens.color(theme, c, mid, depth as usize);
+            out.push(Seg { key: c as u64, node: c, kind: SegKind::Node(n.kind), a0: a, a1: a + ang, depth, color, size, lit: lens.lit(c) });
             if tree.can_enter(c) && (depth as usize) < rings && ang > min_angle * 1.5 && n.first_child != NONE {
-                stack.push((tree.sorted_children(c), 0, n.size.max(1), a, ang, depth + 1));
+                stack.push((lens.children(c), 0, size.max(1), a, ang, depth + 1));
             }
             a += ang;
         }
@@ -209,6 +194,9 @@ pub struct Anim {
     pub hover: f32,
     pub alive: bool,
     pub size: u64,
+    /// 1 when nothing in it meets the conditions.
+    pub dim: f32,
+    lit: bool,
     t_a0: f32,
     t_a1: f32,
     t_d: f32,
@@ -222,6 +210,10 @@ pub struct Animator {
     pub order: Vec<u64>,
     pub settled: bool,
 }
+
+/// Angle that is invisible at the rim of the chart: a fifth of a pixel at
+/// 330 points from the centre. The rest of a transition is skipped.
+const NEAR: f32 = 6e-4;
 
 impl Animator {
     pub fn set_target(&mut self, segs: &[Seg], intro: bool) {
@@ -237,6 +229,7 @@ impl Animator {
                     a.kind = s.kind;
                     a.node = s.node;
                     a.size = s.size;
+                    a.lit = s.lit;
                     a.t_a0 = s.a0;
                     a.t_a1 = s.a1;
                     a.t_d = s.depth as f32;
@@ -259,6 +252,8 @@ impl Animator {
                             hover: 0.0,
                             alive: true,
                             size: s.size,
+                            dim: if s.lit { 0.0 } else { 1.0 },
+                            lit: s.lit,
                             t_a0: s.a0,
                             t_a1: s.a1,
                             t_d: s.depth as f32,
@@ -280,6 +275,11 @@ impl Animator {
         for a in self.anims.values_mut() {
             let h_target = if Some(a.key) == hovered { 1.0 } else { 0.0 };
             a.hover += (h_target - a.hover) * kh;
+            let dim = if a.lit { 0.0 } else { 1.0 };
+            a.dim += (dim - a.dim) * kh;
+            if (a.dim - dim).abs() > 0.01 {
+                moving = true;
+            }
             if a.alive {
                 a.a0 += (a.t_a0 - a.a0) * k;
                 a.a1 += (a.t_a1 - a.a1) * k;
@@ -287,7 +287,7 @@ impl Animator {
                 a.color = lerp_color(a.color, a.t_color, k * 1.2);
                 a.alpha += (1.0 - a.alpha) * k;
                 a.grow = (a.grow + dt * 2.6).min(1.0);
-                if (a.t_a0 - a.a0).abs() > 1e-4 || (a.t_a1 - a.a1).abs() > 1e-4 || (a.t_d - a.d).abs() > 1e-3 || a.alpha < 0.995 || a.grow < 1.0 {
+                if (a.t_a0 - a.a0).abs() > NEAR || (a.t_a1 - a.a1).abs() > NEAR || (a.t_d - a.d).abs() > 5e-3 || a.alpha < 0.995 || a.grow < 1.0 || differ(a.color, a.t_color) {
                     moving = true;
                 }
             } else {
@@ -297,6 +297,12 @@ impl Animator {
             }
             if (a.hover - h_target).abs() > 0.01 {
                 moving = true;
+            }
+        }
+        if !moving {
+            // end exactly where the layout says: the centre has no hole
+            for a in self.anims.values_mut() {
+                (a.a0, a.a1, a.d, a.color) = (a.t_a0, a.t_a1, a.t_d, a.t_color);
             }
         }
         self.settled = !moving;
@@ -319,7 +325,7 @@ impl Animator {
             }
             let (r0, r1) = geo.radii(a.d);
             let r1 = r0 + (r1 - r0) * ease(a.grow);
-            if r < r0 || r > r1 {
+            if (r < r0 && a.d >= 0.5) || r > r1 {
                 continue;
             }
             if a.d < 0.5 || (ang >= a.a0 && ang < a.a1) {
@@ -358,6 +364,8 @@ pub struct SegStyle {
 pub fn build_vertices(
     anims: &[&Anim],
     geo: &Geometry,
+    // what dimmed segments fade to
+    dim_to: Color32,
     mut style: impl FnMut(&Anim) -> SegStyle,
     out: &mut Vec<f32>,
     indices: &mut Vec<u32>,
@@ -383,7 +391,7 @@ pub fn build_vertices(
             continue;
         }
         let steps = ((span * r1 / 4.0).ceil() as usize).clamp(1, 256);
-        let c = a.color;
+        let c = lerp_color(a.color, dim_to, DIM * a.dim);
         let alpha = a.alpha;
         let col = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, alpha];
         let seed = ((a.key.wrapping_mul(2654435761)) % 1000) as f32 / 1000.0;

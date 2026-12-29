@@ -199,6 +199,9 @@ impl Updater {
     }
 
     pub fn check(&self, ctx: eframe::egui::Context) {
+        if crate::isolation::isolated() {
+            return; // the only releases are upstream's
+        }
         let (st, latest) = (self.state.clone(), self.latest.clone());
         *st.lock().unwrap() = State::Checking;
         std::thread::spawn(move || {
@@ -244,6 +247,9 @@ impl Updater {
     }
 
     pub fn install(&self, rel: Release, ctx: eframe::egui::Context) {
+        if crate::isolation::isolated() {
+            return;
+        }
         if !rel.installable() {
             *self.state.lock().unwrap() = State::Failed("no build for this platform in the release".into());
             return;

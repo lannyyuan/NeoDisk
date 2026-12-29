@@ -53,7 +53,7 @@ impl App {
                 ui.ctx().load_texture("app-icon", img, egui::TextureOptions::LINEAR)
             });
             p.image(tex.id(), logo, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, "SquirrelDisk", widgets::brand(26.0), theme.text);
+            p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, crate::brand::NAME, widgets::brand(26.0), theme.text);
             p.text(Pos2::new(x0 + 59.0, y + 40.0), Align2::LEFT_TOP, tr("See what's using your disk space, and clean it up safely."), font(13.0), theme.text_dim);
         }
         let gear = Rect::from_center_size(Pos2::new(x0 + w - 18.0, y + 26.0), Vec2::splat(36.0));
@@ -153,7 +153,7 @@ impl App {
         }
 
         let p = ui.painter();
-        let foot = format!("v{} · {}", env!("CARGO_PKG_VERSION"), tr("drop a folder anywhere to scan it · Esc goes back"));
+        let foot = format!("{} · {}", crate::brand::VERSION, tr("drop a folder anywhere to scan it · Esc goes back"));
         let foot_y = (y + 20.0).max(screen.bottom() - 26.0 - self.home_scroll);
         p.text(Pos2::new(screen.center().x, foot_y), Align2::CENTER_CENTER, foot, font(11.5), theme.text_faint);
         self.home_content_h = y + 44.0 - page_top;

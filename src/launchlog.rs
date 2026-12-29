@@ -15,7 +15,7 @@ pub fn start() {
     if let Ok(f) = std::fs::File::create(dir.join("last-launch.log")) {
         *FILE.lock().unwrap() = Some(f);
     }
-    line(&format!("SquirrelDisk {} on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
+    line(&format!("{} {} (based on {}) on {} {}", crate::brand::NAME, crate::brand::VERSION, crate::brand::UPSTREAM, std::env::consts::OS, std::env::consts::ARCH));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // try_lock: a panic while writing must not deadlock here

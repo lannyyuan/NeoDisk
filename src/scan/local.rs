@@ -334,6 +334,7 @@ pub fn start(root: PathBuf, display_name: String) -> ScanHandle {
             }
             p.set_status(format!("Scanned in {:.1}s", started.elapsed().as_secs_f32()));
             p.done.store(true, Ordering::Relaxed);
+            crate::wake::ui();
         })
         .expect("spawn scan thread");
     ScanHandle { tree, progress }
@@ -465,6 +466,7 @@ pub fn refresh_dir(tree: &SharedTree, dir: u32) {
 pub fn rescan_dir(tree: &SharedTree, dir: u32, progress: Arc<Progress>) {
     swap_in_rescan(tree, dir, &progress);
     progress.done.store(true, Ordering::Relaxed);
+    crate::wake::ui();
 }
 
 fn swap_in_rescan(tree: &SharedTree, dir: u32, progress: &Arc<Progress>) {

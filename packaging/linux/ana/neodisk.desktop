@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NeoDisk
+Comment=See what is using your disk space
+Comment[zh_CN]=查看磁盘空间被什么占用
+Keywords=disk;space;usage;磁盘;空间;
+Exec=/usr/bin/neodisk %f
+TryExec=/usr/bin/neodisk
+Icon=neodisk
+Categories=Utility;System;FileTools;
+Terminal=false

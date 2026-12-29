@@ -79,6 +79,7 @@ pub fn start(items: Vec<Item>, mode: Mode, source: Source, root_path: String) ->
             run(&items, &mode, &source, &root_path, &pc);
             pc.set_current("");
             pc.finished.store(true, Ordering::Relaxed);
+            crate::wake::ui();
         })
         .expect("spawn delete thread");
     p

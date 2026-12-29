@@ -1,7 +1,8 @@
-//! Command line: `squirreldisk scan <folder>` prints what uses the space,
+//! Command line: `NeoDisk scan <folder>` prints what uses the space,
 //! without opening a window. Part of every build, the headless one too.
 //! When the app is open and one of its scans has the folder, the app answers.
 
+use crate::brand::{NAME, UPSTREAM, VERSION};
 use crate::scan::local;
 use crate::tree::{fmt_count, fmt_size, Kind, Tree};
 use std::io::{IsTerminal, Write};
@@ -10,12 +11,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub const USAGE: &str = "\
-SquirrelDisk: see what's using your disk space.
+NeoDisk: see what's using your disk space.
 
 Usage:
-  squirreldisk                        open the app
-  squirreldisk <folder>               open the app and scan <folder>
-  squirreldisk scan <folder> [options]
+  NeoDisk                             open the app
+  NeoDisk <folder>                    open the app and scan <folder>
+  NeoDisk scan <folder> [options]
                                       scan <folder> and print the largest items;
                                       the open app answers when it has scanned it
 Options for scan:
@@ -24,8 +25,8 @@ Options for scan:
       --json        print JSON instead (the same items, as a tree)
       --fresh       scan again, even when the open app has the folder
 
-  squirreldisk --version
-  squirreldisk --help
+  NeoDisk --version
+  NeoDisk --help
 ";
 
 /// `path` made absolute, links resolved. On Windows without the `\\?\`
@@ -70,12 +71,12 @@ pub fn main(args: &[String]) -> i32 {
         Some("scan") => match Options::parse(&args[1..]) {
             Ok(o) => scan(o),
             Err(e) => {
-                eprintln!("squirreldisk: {e}\n\n{USAGE}");
+                eprintln!("{NAME}: {e}\n\n{USAGE}");
                 2
             }
         },
         Some("--version" | "-V") => {
-            println!("squirreldisk {}", env!("CARGO_PKG_VERSION"));
+            println!("{NAME} {VERSION} (based on {UPSTREAM})");
             0
         }
         _ => {
@@ -115,7 +116,7 @@ impl Options {
                 _ => path = Some(PathBuf::from(a)),
             }
         }
-        o.path = path.ok_or("which folder? e.g. squirreldisk scan .")?;
+        o.path = path.ok_or("which folder? e.g. NeoDisk scan .")?;
         Ok(o)
     }
 }
@@ -123,7 +124,7 @@ impl Options {
 fn scan(mut o: Options) -> i32 {
     let path = absolute(&o.path);
     if !path.is_dir() {
-        eprintln!("squirreldisk: {}: not a folder", o.path.display());
+        eprintln!("{NAME}: {}: not a folder", o.path.display());
         return 1;
     }
     o.path = path.clone();

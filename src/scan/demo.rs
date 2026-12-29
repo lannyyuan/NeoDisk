@@ -263,6 +263,7 @@ pub fn start(name: String, mount: String) -> ScanHandle {
         t.write().unwrap().get_mut(0).flags |= F_DONE;
         p.set_status("Scanned in 5.9s");
         p.done.store(true, Ordering::Relaxed);
+        crate::wake::ui();
     });
     ScanHandle { tree, progress }
 }
